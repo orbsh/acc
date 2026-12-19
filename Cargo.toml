@@ -1,0 +1,11 @@
+[package]
+name = "acc"
+version = "0.6.2"
+edition = "2024"
+
+[dependencies]
+serde_json.workspace = true
+thiserror = "2.0.18"
+
+[lints]
+workspace = true
