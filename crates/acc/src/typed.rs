@@ -949,3 +949,454 @@ fn decode_spec(
         Spec::Struct(fields) => decode_struct(fields, r, depth, vocab),
     }
 }
+
+// ---------------------------------------------------------------------------
+// Native value codec: no serde_json, no base64. Same wire as the JSON forms.
+// ---------------------------------------------------------------------------
+
+fn native_kind(v: &crate::value::Value) -> &'static str {
+    match v {
+        crate::value::Value::Null => "null",
+        crate::value::Value::Bool(_) => "bool",
+        crate::value::Value::Int(_) => "signed integer",
+        crate::value::Value::Uint(_) => "unsigned integer",
+        crate::value::Value::Float(_) => "number",
+        crate::value::Value::Str(_) => "string",
+        crate::value::Value::Bytes(_) => "bytes",
+        crate::value::Value::List(_) => "array",
+        crate::value::Value::Map(_) => "object",
+    }
+}
+
+fn native_type_error(expected: &str, v: &crate::value::Value) -> Error {
+    Error::Value(format!(
+        "native value: expected {expected}, got {}",
+        native_kind(v)
+    ))
+}
+
+fn encode_native_any(
+    v: &crate::value::Value,
+    w: &mut Writer,
+    depth: usize,
+    mut vocab: Option<&mut Vocab>,
+) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "native value: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    match v {
+        crate::value::Value::Null => w.put_u8(super::TAG_NULL),
+        crate::value::Value::Bool(b) => w.put_u8(if *b { super::TAG_TRUE } else { super::TAG_FALSE }),
+        crate::value::Value::Int(i) => {
+            w.put_u8(super::TAG_INT);
+            w.put_zigzag(*i);
+        }
+        crate::value::Value::Uint(u) => {
+            w.put_u8(super::TAG_UINT);
+            w.put_varint(*u);
+        }
+        crate::value::Value::Float(f) => {
+            if !f.is_finite() {
+                return Err(Error::Value("native value: non-finite float".into()));
+            }
+            w.put_u8(super::TAG_FLOAT);
+            w.put_f64(*f);
+        }
+        crate::value::Value::Str(s) => {
+            w.put_u8(super::TAG_STR);
+            w.put_str(s);
+        }
+        crate::value::Value::Bytes(b) => {
+            w.put_u8(super::TAG_BYTES);
+            w.put_usize(b.len());
+            w.put_raw(b);
+        }
+        crate::value::Value::List(items) => {
+            w.put_u8(super::TAG_ARRAY);
+            w.put_usize(items.len());
+            for item in items {
+                encode_native_any(item, w, depth + 1, vocab.as_deref_mut())?;
+            }
+        }
+        crate::value::Value::Map(pairs) => {
+            if vocab.is_some() {
+                w.put_u8(super::TAG_MAP_VOCAB);
+                w.put_usize(pairs.len());
+                for (k, val) in pairs {
+                    let Some(v) = vocab.as_deref_mut() else {
+                        return Err(Error::Value("native value: vocabulary scope disappeared".into()));
+                    };
+                    let id = v.intern(k);
+                    w.put_varint(id);
+                    encode_native_any(val, w, depth + 1, Some(v))?;
+                }
+            } else {
+                w.put_u8(super::TAG_MAP);
+                w.put_usize(pairs.len());
+                for (k, val) in pairs {
+                    w.put_str(k);
+                    encode_native_any(val, w, depth + 1, None)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn decode_native_any(
+    r: &mut Reader<'_>,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<crate::value::Value, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "native value: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    let tag = r.get_u8()?;
+    Ok(match tag {
+        super::TAG_NULL => crate::value::Value::Null,
+        super::TAG_FALSE => crate::value::Value::Bool(false),
+        super::TAG_TRUE => crate::value::Value::Bool(true),
+        super::TAG_INT => crate::value::Value::Int(r.get_zigzag()?),
+        super::TAG_UINT => crate::value::Value::Uint(r.get_varint()?),
+        super::TAG_FLOAT => {
+            let f = r.get_f64()?;
+            if !f.is_finite() {
+                return Err(Error::Value("native value: non-finite float".into()));
+            }
+            crate::value::Value::Float(f)
+        }
+        super::TAG_STR => crate::value::Value::Str(r.get_str()?),
+        super::TAG_BYTES => {
+            let len = r.get_usize()?;
+            crate::value::Value::Bytes(r.get_slice(len)?.to_vec())
+        }
+        super::TAG_ARRAY => {
+            let len = r.get_usize()?;
+            let mut items = Vec::with_capacity(len.min(r.remaining()));
+            for _ in 0..len {
+                items.push(decode_native_any(r, depth + 1, vocab)?);
+            }
+            crate::value::Value::List(items)
+        }
+        super::TAG_MAP => {
+            let len = r.get_usize()?;
+            let mut pairs = Vec::with_capacity(len.min(r.remaining()));
+            let mut seen = BTreeSet::new();
+            for _ in 0..len {
+                let name = r.get_str()?;
+                if !seen.insert(name.clone()) {
+                    return Err(Error::Value(format!("native value: duplicate map key {name:?}")));
+                }
+                let val = decode_native_any(r, depth + 1, vocab)?;
+                pairs.push((name, val));
+            }
+            crate::value::Value::Map(pairs)
+        }
+        super::TAG_MAP_VOCAB => {
+            let v = vocab.ok_or_else(|| {
+                Error::Value("native value: map keys are vocabulary ids; decode with a scope".into())
+            })?;
+            let len = r.get_usize()?;
+            let mut pairs = Vec::with_capacity(len.min(r.remaining()));
+            let mut seen = BTreeSet::new();
+            for _ in 0..len {
+                let id = r.get_varint()?;
+                let name = v.name(id).ok_or_else(|| {
+                    Error::Value(format!("vocabulary {}: unknown key id {id}", v.id()))
+                })?;
+                if !seen.insert(name.to_string()) {
+                    return Err(Error::Value(format!(
+                        "vocabulary {}: duplicate key id {id}",
+                        v.id()
+                    )));
+                }
+                let val = decode_native_any(r, depth + 1, vocab)?;
+                pairs.push((name.to_string(), val));
+            }
+            crate::value::Value::Map(pairs)
+        }
+        super::TAG_SCHEMA => {
+            return Err(Error::Value("schema is a first-class acc value; decode it with Spec".into()));
+        }
+        other => return Err(Error::Tag(other, "value")),
+    })
+}
+
+fn encode_native_struct(
+    fields: &[Field],
+    value: &crate::value::Value,
+    w: &mut Writer,
+    depth: usize,
+    vocab: &mut Option<&mut Vocab>,
+) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "native value: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    let crate::value::Value::Map(pairs) = value else {
+        return Err(native_type_error("an object for a struct", value));
+    };
+    let mut seen = BTreeSet::new();
+    for (k, _) in pairs {
+        if !fields.iter().any(|f| &f.name == k) {
+            return Err(Error::Value(format!("native value: unknown field {k:?}")));
+        }
+        if !seen.insert(k.as_str()) {
+            return Err(Error::Value(format!("native value: duplicate field {k:?}")));
+        }
+    }
+    let optionals = fields.iter().filter(|f| f.optional).count();
+    if optionals > 0 {
+        let mut bits = 0u64;
+        let mut bit = 0usize;
+        for f in fields {
+            if f.optional {
+                if pairs.iter().any(|(k, _)| k == &f.name) {
+                    bits |= 1u64 << bit;
+                }
+                bit += 1;
+            }
+        }
+        write_bits(w, bits, optionals);
+    }
+    for f in fields {
+        match pairs.iter().find(|(k, _)| k == &f.name).map(|(_, v)| v) {
+            Some(v) => encode_native_spec(&f.ty, v, w, depth + 1, vocab)?,
+            None if f.optional => {}
+            None => {
+                return Err(Error::Value(format!(
+                    "native value: missing required field {:?}",
+                    f.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn encode_native_spec(
+    spec: &Spec,
+    value: &crate::value::Value,
+    w: &mut Writer,
+    depth: usize,
+    vocab: &mut Option<&mut Vocab>,
+) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "native value: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    match spec {
+        Spec::Null => match value {
+            crate::value::Value::Null => Ok(()),
+            other => Err(native_type_error("null", other)),
+        },
+        Spec::Bool => match value {
+            crate::value::Value::Bool(b) => {
+                w.put_u8(u8::from(*b));
+                Ok(())
+            }
+            other => Err(native_type_error("bool", other)),
+        },
+        Spec::Int => match value {
+            crate::value::Value::Int(i) => {
+                w.put_zigzag(*i);
+                Ok(())
+            }
+            other => Err(native_type_error("a signed integer", other)),
+        },
+        Spec::Uint => match value {
+            crate::value::Value::Uint(u) => {
+                w.put_varint(*u);
+                Ok(())
+            }
+            other => Err(native_type_error("an unsigned integer", other)),
+        },
+        Spec::Float => match value {
+            crate::value::Value::Float(f) if f.is_finite() => {
+                w.put_f64(*f);
+                Ok(())
+            }
+            crate::value::Value::Float(_) => Err(Error::Value("native value: non-finite float".into())),
+            other => Err(native_type_error("a number", other)),
+        },
+        Spec::Str => match value {
+            crate::value::Value::Str(s) => {
+                w.put_str(s);
+                Ok(())
+            }
+            other => Err(native_type_error("a string", other)),
+        },
+        Spec::Bytes(width) => match value {
+            crate::value::Value::Bytes(bytes) => match width {
+                Some(n) if bytes.len() != *n => Err(Error::Value(format!(
+                    "native value: bytes field needs {n} byte(s), got {}",
+                    bytes.len()
+                ))),
+                Some(_) => {
+                    w.put_raw(bytes);
+                    Ok(())
+                }
+                None => {
+                    w.put_usize(bytes.len());
+                    w.put_raw(bytes);
+                    Ok(())
+                }
+            },
+            other => Err(native_type_error("bytes", other)),
+        },
+        Spec::Dynamic => encode_native_any(value, w, depth, vocab.as_deref_mut()),
+        Spec::List(inner) => match value {
+            crate::value::Value::List(items) => {
+                w.put_usize(items.len());
+                for item in items {
+                    encode_native_spec(inner, item, w, depth + 1, vocab)?;
+                }
+                Ok(())
+            }
+            other => Err(native_type_error("an array", other)),
+        },
+        Spec::Map(inner) => match value {
+            crate::value::Value::Map(pairs) => {
+                w.put_usize(pairs.len());
+                for (k, v) in pairs {
+                    w.put_str(k);
+                    encode_native_spec(inner, v, w, depth + 1, vocab)?;
+                }
+                Ok(())
+            }
+            other => Err(native_type_error("an object", other)),
+        },
+        Spec::Struct(fields) => encode_native_struct(fields, value, w, depth, vocab),
+    }
+}
+
+fn decode_native_struct(
+    fields: &[Field],
+    r: &mut Reader<'_>,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<crate::value::Value, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "native value: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    let optionals = fields.iter().filter(|f| f.optional).count();
+    let bits = if optionals > 0 {
+        read_bits(r, optionals)?
+    } else {
+        0
+    };
+    let mut pairs = Vec::with_capacity(fields.len());
+    let mut bit = 0usize;
+    for f in fields {
+        if f.optional {
+            if (bits & (1u64 << bit)) != 0 {
+                let v = decode_native_spec(&f.ty, r, depth + 1, vocab)?;
+                pairs.push((f.name.clone(), v));
+            }
+            bit += 1;
+        } else {
+            let v = decode_native_spec(&f.ty, r, depth + 1, vocab)?;
+            pairs.push((f.name.clone(), v));
+        }
+    }
+    Ok(crate::value::Value::Map(pairs))
+}
+
+fn decode_native_spec(
+    spec: &Spec,
+    r: &mut Reader<'_>,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<crate::value::Value, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "native value: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    Ok(match spec {
+        Spec::Null => crate::value::Value::Null,
+        Spec::Bool => match r.get_u8()? {
+            0 => crate::value::Value::Bool(false),
+            1 => crate::value::Value::Bool(true),
+            b => return Err(Error::Value(format!("native value: invalid bool byte {b:#04x}"))),
+        },
+        Spec::Int => crate::value::Value::Int(r.get_zigzag()?),
+        Spec::Uint => crate::value::Value::Uint(r.get_varint()?),
+        Spec::Float => {
+            let f = r.get_f64()?;
+            if !f.is_finite() {
+                return Err(Error::Value("native value: non-finite float".into()));
+            }
+            crate::value::Value::Float(f)
+        }
+        Spec::Str => crate::value::Value::Str(r.get_str()?),
+        Spec::Bytes(width) => {
+            let raw = match width {
+                Some(n) => r.get_slice(*n)?,
+                None => {
+                    let n = r.get_usize()?;
+                    r.get_slice(n)?
+                }
+            };
+            crate::value::Value::Bytes(raw.to_vec())
+        }
+        Spec::Dynamic => decode_native_any(r, depth, vocab)?,
+        Spec::List(inner) => {
+            let len = r.get_usize()?;
+            let mut items = Vec::with_capacity(len.min(r.remaining()));
+            for _ in 0..len {
+                items.push(decode_native_spec(inner, r, depth + 1, vocab)?);
+            }
+            crate::value::Value::List(items)
+        }
+        Spec::Map(inner) => {
+            let len = r.get_usize()?;
+            let mut pairs = Vec::with_capacity(len.min(r.remaining()));
+            let mut seen = BTreeSet::new();
+            for _ in 0..len {
+                let k = r.get_str()?;
+                if !seen.insert(k.clone()) {
+                    return Err(Error::Value(format!("native value: duplicate map key {k:?}")));
+                }
+                let v = decode_native_spec(inner, r, depth + 1, vocab)?;
+                pairs.push((k, v));
+            }
+            crate::value::Value::Map(pairs)
+        }
+        Spec::Struct(fields) => decode_native_struct(fields, r, depth, vocab)?,
+    })
+}
+
+/// Encode one value against a caller-supplied schema using acc's native [`crate::Value`], with no
+/// schema bytes in the output. This is the normal binary path; JSON/base64 is only the interchange
+/// boundary. `vocab` is the map-key scope for `Dynamic` cells.
+pub fn encode_value_with_spec(
+    spec: &Spec,
+    value: &crate::value::Value,
+    vocab: Option<&mut Vocab>,
+) -> Result<Vec<u8>, Error> {
+    let mut w = Writer::new();
+    let mut scope = vocab;
+    encode_native_spec(spec, value, &mut w, 1, &mut scope)?;
+    Ok(w.into_vec())
+}
+
+/// Decode one value against a caller-supplied schema into acc's native [`crate::Value`].
+pub fn decode_value_with_spec(
+    spec: &Spec,
+    bytes: &[u8],
+    vocab: Option<&Vocab>,
+) -> Result<crate::value::Value, Error> {
+    let mut r = Reader::new(bytes);
+    let value = decode_native_spec(spec, &mut r, 1, vocab)?;
+    r.finish()?;
+    Ok(value)
+}
