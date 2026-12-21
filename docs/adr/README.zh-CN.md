@@ -1,0 +1,7 @@
+# ADR
+
+> **语言：** [English](README.md)（主版本） · 中文
+
+- [0001 — 格式是一个独立项目](0001-the-format-is-its-own-project.zh-CN.md)
+- [0002 — 记录批自带 schema，schema 用 acc 表示](0002-record-batches-carry-their-schema.zh-CN.md)
+- [0003 — 名字通过调用方拥有的词表传输](0003-names-travel-through-a-vocabulary.zh-CN.md)

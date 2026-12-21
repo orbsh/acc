@@ -1,0 +1,38 @@
+# 0002 — 记录批自带 schema，schema 用 acc 表示
+
+> **语言：** [English](0002-record-batches-carry-their-schema.md)（主版本） · 中文
+
+**状态：** 已接受（2026-12-21）—— 设计；实现见 PLAN Phase 1。
+
+## 背景
+
+`Records`（wire v4）已经把同构记录数组的字段名提到行外：键只写一次，然后每行一个值列表。但每一格仍是通用值，所以带类型 tag；schema 也不过是一张名字表。
+
+这是光谱上的一个位置。JSON、CBOR、MessagePack 每行重复键；protobuf 和 Avro 把 schema 放在负载外，给每个字段付 tag 或依赖双方约定的 schema 文件；列式格式（Parquet、Arrow）把 schema 放在别处并换来压缩，但失去逐行流式。生产方知道类型时，每格的 tag 是冗余的，而批头是把它说一次的自然位置。
+
+## 决定
+
+1. **类型化记录批 = schema + 行。** 线布局是 `[schema][行数][行]*`。顶层 schema 必须是 `struct`：它的字段就是列，每行按声明顺序每字段一格。没有逐格类型 tag，也没有行长。
+2. **schema 是一个 acc 值。** `Spec` 描述符用通用值层编码，所以 schema 随批一起走，可以任意嵌套（struct 套 struct、struct 的列表、struct 的 map），并且用格式已有的解码器读取。不需要外部 IDL，也不需要第二种线格式来表示类型。描述符词表：
+   - 简单类型写成字符串：`null`、`bool`、`int`（有符号 zigzag varint）、`uint`（无符号 LEB128 varint）、`float`（f64 小端）、`str`（长度 varint + UTF-8）、`dynamic`（通用值层，带 tag）；
+   - `{"list": <spec>}`、`{"map": <spec>}`（字符串键，值为 `<spec>`）；
+   - `{"struct": [{"name": <str>, "type": <spec>, "optional": true}...]}`——`optional` 只在为真时写。
+   - 嵌套深度上限 64；同一个 struct 内重复字段名拒收；`bytes` 等值货币能携带二进制字节之后再加（当前 JSON 值不能发出保留的 tag）。
+3. **无 tag 的格按声明类型走。** `null` 不写字节；`bool` 一字节；`int`/`uint` varint；`float` 八字节；`str` 长度前缀加字节；列表和 map 写个数再加元素，map 按自身顺序；struct 先写 presence 位图（只覆盖可选字段，LSB 在前，`ceil(可选字段数 / 8)` 字节——与声明值相同的位图规则），再按声明顺序写必填字段和存在的可选字段。
+4. **缺席由位图表示。** 可选字段的格等于 JSON `null` 即缺席：对应位为 0，不写字节；解码缺席字段得到 `null`。因此可选 `dynamic` 字段里的"存在的 null"与缺席无法区分；需要区分时调用方用必填 `dynamic` 字段或包装类型。必填字段只有类型为 `null` 或 `dynamic` 时才允许 `null`。
+5. **无类型的 `Records` 保留。** 每行形状可能变化、或使用方不知道字段的记录批继续用 `Records`（名字一次 + 带 tag 的格）。类型化批用于形状重复的情况；两者不互相替代。
+6. **JSON Schema 是交换格式，不是定义。** 双向转换（含嵌套）把 `struct` 映到带 `required` 的 object，把 `optional` 映到从 `required` 省略，`list` 映到 array，`map` 映到 `additionalProperties`，`dynamic` 映到不受约束的 schema，标量类型映到对应 JSON 类型。JSON Schema 的 object 不承载字段顺序，所以转换把声明顺序放在扩展关键字 `x-acc-order` 里，而不是假装文档顺序有语义。具体关键字随转换器一起定（PLAN Phase 3）。
+7. **不升 wire 版本。** 所有已有编码不变：声明值、通用值层和 `Records` 产出的字节与 v4 相同。`TypedRecords` 是新的复合类型，头自身自描述；期待别的类型的解码器会在头部失败，和任何类型不匹配一样。格式 `VERSION` 字节保持 4，直到某个已有编码发生变化。
+
+## 考虑过的替代方案
+
+- **每格都带字段 id（protobuf 式）。** 换来演进和跳过未知字段；schema 在批里且两端闭合时，它是整个设计要避免的逐格开销。否决。
+- **schema 只放在负载外（Avro/protobuf/Parquet 式）。** schema 大且复用时每批字节最少，但负载不再自描述，每个读者都要从带外拿到 schema。以后词表/已注册 schema 优化可以把重复 schema 提走；自包含形态是基线（带外词表见 ADR-0003）。
+- **列式类型化批。** 同类型列压缩更好、省掉每值 tag，但解码变成跨列非流式，随机取行需要索引。访问模式不同，本格式不取。
+- **每格保留 tag、只加可选类型。** 实现更省事，但把核心冗余（每格一个 tag）留下了。否决。
+
+## 后果
+
+- 生产方用 `serde_json::Value` 行传格（`TypedRecords { schema: Spec, rows: Vec<Vec<Value>> }`）；行宽不对或格子类型不对在编码期报错，解码时缺席的可选字段返回 `null`。
+- 同一棵 schema 树是 JSON Schema 转换器和词表化 schema 形态的未来输入；字段顺序、可选性和类型只有一个定义处。
+- 嵌套 schema 是树而非引用图：递归类型无法表达（类型不能包含自己）。深度上限 64 是护栏；若将来需要递归 schema，再引入命名引用（词表工作已经有表机制）。

@@ -1,0 +1,48 @@
+# acc
+
+> **语言：** [English](README.md)（主版本） · 中文
+
+acc 是一个 schema 驱动的二进制线格式。名字来自 aggregate（聚合）：一种编码把值、描述它的 schema 以及（通过词表）它使用的名字聚在一起。
+
+## 层次
+
+- **声明值（declared values）**：闭合类型按 schema 编码字段：可选字段用 presence 位图，位置化的值按声明顺序写入，没有字段名、没有类型字节、没有帧长度。`AccWire` 为 Rust 类型生成编解码。
+- **通用值层（the generic value layer）**：任意 JSON 形状的值（null、bool、int、uint、float、string、bytes、array、map）带一个单字节类型 tag，然后是负载。这是无 schema 的逃生口。
+- **Records**：通用层里的同构记录数组：字段名写一次，然后每行一个带 tag 的值列表。自描述，不需要外部 schema。
+- **Typed records**：带 schema 的记录批：类型描述符随批一起传输，所以每格不用带类型 tag；可选字段用每行的 presence 位图；嵌套结构、列表、map 递归处理。
+
+带帧的消息是一个版本字节（`VERSION`）加编码后的值。无符号整数用 LEB128 varint，有符号整数用 zigzag varint；非最小 varint 拒收。
+
+## 想法
+
+这些是格式围绕的性质。
+
+1. **声明值不带字段 id。** protobuf 为每个在场字段付一个字段 tag，换来 schema 演进和跳过未知字段的能力。两端已经共享闭合 schema 时，这个 id 就是纯开销：acc 的声明值是位置化的，只有一个 presence 位图，没有逐字段 tag。
+
+2. **schema 本身用 acc 写。** 类型描述符是一棵通用值层的树（`str`、`uint`、`{"struct": [...]}`、`{"list": ...}`）。schema 可以嵌套、比较、求哈希，并和数据用同一个解码器一起传递——不需要外部 IDL，也不需要第二种线格式来表示 schema。
+
+3. **类型化的行没有逐格 tag。** 一批记录声明了 schema 之后，每个格按声明类型编码：字符串和字节只带长度前缀，整数是 varint，定宽值直接写，可选字段只占行位图的一位。嵌套结构用同一规则递归。
+
+4. **struct array 保持自描述。** `Records` 每批写一次形状，而不是每行重复键名（JSON/CBOR/MessagePack 对 map 列表的做法），也不要求 schema 存在批外（protobuf、Avro、FlatBuffers、Parquet 的前提）。带 schema 的类型化批把这个取舍从"重复 tag"换成"批头一次 schema"。
+
+5. **JSON Schema 是交换格式，不是定义。** acc 的 schema 树是主形态，它和 JSON Schema 双向转换，嵌套 schema 也包含在内（`struct` → object + required，optional → 从 required 中省略，list → array，map → additionalProperties，dynamic → 任意值）。JSON 里每行重复键、每个对象重复 schema，对交换表示可以接受，二进制侧不去模仿它。
+
+6. **词表接口让名字数字化。** 高频字段名和 map 键可以换成数字 id，通过调用方拥有、带外传递的词表解析。词表从不写进编码值里；它是静态的或只追加的（首次出现的名字拿下一个编号，编号不复用，单写者），值里只带 id。
+
+7. **它的边界。** acc 不是有序键编码（字节序要等于值序时用定宽大端或前缀单调整数），不是列式，也不打算靠字段跳过做前向兼容：闭合 schema 的演进靠版本或 schema 身份，而不是给每个字段付 tag。
+
+## 布局
+
+- `crates/acc`：编解码器本体：帧、声明值 trait（`Encode`、`Decode`、`Fields`、`Schema`）、通用值层、`Records` 和 typed records。
+- `crates/acc_derive`：`AccWire` 派生，为 Rust 类型生成 `Encode`、`Decode`、`Fields` 和 `Schema`。
+
+## 使用方
+
+- fluxen：渲染器的线协议和动作词表。
+- reflux：同一编解码器的 Python 绑定和 Rust SDK。
+- DevTools：基于通用值层的 wasm 解码器。
+- okm：评估把通用值层和类型化行作为负载编码（okm 自己的键仍用 okm 的有序键编码）。
+
+## 历史
+
+2026-12-21 从 `fluxen` 的 `crates/acc` 切出（保留历史）。最初的格式决定是 fluxen 仓库的 ADR 0080；格式自身的决定在 [docs/adr](docs/adr/README.zh-CN.md)。
