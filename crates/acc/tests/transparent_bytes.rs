@@ -1,4 +1,4 @@
-//! Transparent `Bytes`, ordered maps, and out-of-band schema rows (acc v2 branch).
+//! Transparent `Bytes`, ordered maps, and out-of-band schema rows.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
