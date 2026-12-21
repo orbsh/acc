@@ -6,7 +6,7 @@ acc 是一个 schema 驱动的二进制线格式。名字来自 aggregate（聚�
 
 ## 主卖点：schema 就是 acc
 
-schema 不是外部 IDL，也不是第二种线格式：它是用 acc 自己写出的值——一棵由通用值层组成的嵌套树（`str`、`uint`、`{"struct": [...]}`、`{"list": ...}`、`{"map": ...}`）。它能和数据一样任意嵌套（struct 套 struct、struct 的 list、struct 的 map），随数据一起传输，可以比较、求哈希，并且用和数据同一个解码器读取。带类型的记录批完全自描述：自己携带 schema，解码前不需要注册任何东西，也没有一条独立的 schema 信道需要同步。JSON Schema 只是这棵树的一种交换表示。
+schema 不是外部 IDL，也不是第二种线格式：它是用 acc 自己写出的值——一棵由通用值层组成的嵌套树（`str`、`uint`、`{"struct": [...]}`、`{"list": ...}`、`{"map": ...}`）。它能和数据一样任意嵌套（struct 套 struct、struct 的 list、struct 的 map），随数据一起传输，可以比较、求哈希，并且用和数据同一个解码器读取。带类型的记录批完全自描述：自己携带 schema，解码前不需要注册任何东西，也没有一条独立的 schema 信道需要同步。自描述层还配了一个通用 wasm 解码器（`crates/acc-wasm`），不依赖任何词表就能解码值字节和类型化记录批。JSON Schema 只是这棵树的一种交换表示。
 
 ## 层次
 
@@ -38,13 +38,14 @@ schema 不是外部 IDL，也不是第二种线格式：它是用 acc 自己写�
 ## 布局
 
 - `crates/acc`：编解码器本体：帧、声明值 trait（`Encode`、`Decode`、`Fields`、`Schema`）、通用值层、`Records`、typed records、词表和 JSON Schema 互换。
+- `crates/acc-wasm`：面向自描述层（通用值 + `TypedRecords`）的通用 wasm 解码器，带 JS 加载器、Node 测试和入库的 `acc_wasm.wasm`。
 - `crates/acc_derive`：`AccWire` 派生，为 Rust 类型生成 `Encode`、`Decode`、`Fields` 和 `Schema`。
 
 ## 使用方
 
 - fluxen：渲染器的线协议和动作词表。
 - reflux：同一编解码器的 Python 绑定和 Rust SDK。
-- DevTools：基于通用值层的 wasm 解码器。
+- DevTools：fluxen 的 Chrome 扩展用自己那份类型化 wasm 解 fluxen 词表；acc 提供自描述层的通用解码器（ADR-0005）。
 - okm：评估把通用值层和类型化行作为负载编码（okm 自己的键仍用 okm 的有序键编码）。
 
 ## 历史

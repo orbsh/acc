@@ -6,3 +6,4 @@
 - [0002 — 记录批自带 schema，schema 用 acc 表示](0002-record-batches-carry-their-schema.zh-CN.md)
 - [0003 — 名字通过调用方拥有的词表传输](0003-names-travel-through-a-vocabulary.zh-CN.md)
 - [0004 — JSON Schema 是 acc schema 树的交换表示](0004-json-schema-is-an-interchange.zh-CN.md)
+- [0005 — 通用解码器留在格式侧；fluxen 的检查器留在 fluxen](0005-the-generic-decoder-lives-with-the-format.zh-CN.md)

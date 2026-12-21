@@ -6,7 +6,7 @@ acc is a schema-driven binary wire format. The name is from *aggregate*: one enc
 
 ## The main selling point: the schema is acc
 
-The schema is not an external IDL and not a second wire format: it is a value written in acc itself, a nested tree of the generic value layer (`str`, `uint`, `{"struct": [...]}`, `{"list": ...}`, `{"map": ...}`). It nests as deep as the data does — struct in struct, list of struct, map of struct — and it travels with the data, compares, hashes and is read by the same decoder that reads the data. A typed record batch is fully self-describing: it carries its own schema, nothing has to be registered before decoding, and there is no separate schema channel to keep in sync. JSON Schema exists only as an interchange representation of that tree.
+The schema is not an external IDL and not a second wire format: it is a value written in acc itself, a nested tree of the generic value layer (`str`, `uint`, `{"struct": [...]}`, `{"list": ...}`, `{"map": ...}`). It nests as deep as the data does — struct in struct, list of struct, map of struct — and it travels with the data, compares, hashes and is read by the same decoder that reads the data. A typed record batch is fully self-describing: it carries its own schema, nothing has to be registered before decoding, and there is no separate schema channel to keep in sync. The self-describing layers also ship with a generic wasm decoder (`crates/acc-wasm`) that reads value bytes and typed record batches without any vocabulary. JSON Schema exists only as an interchange representation of that tree.
 
 ## Layers
 
@@ -38,13 +38,14 @@ These are the properties the format is built around; the first is the one the re
 ## Layout
 
 - `crates/acc` — the codec: framing, declared-value traits (`Encode`, `Decode`, `Fields`, `Schema`), the generic value layer, `Records`, typed records, vocabularies and the JSON Schema interchange.
+- `crates/acc-wasm` — the generic wasm decoder for the self-describing layers (generic values and `TypedRecords`), with a JS loader, a Node test and the committed `acc_wasm.wasm`.
 - `crates/acc_derive` — the `AccWire` derive generating `Encode`, `Decode`, `Fields` and `Schema` for Rust types.
 
 ## Consumers
 
 - fluxen — the renderer's wire protocol and action vocabulary.
 - reflux — Python bindings and the Rust SDK over the same codec.
-- DevTools — a wasm decoder over the generic value layer.
+- DevTools — fluxen's Chrome extension decodes fluxen's vocabulary with its own typed wasm; acc ships the generic decoder for self-describing layers (ADR-0005).
 - okm — evaluates the value layer and typed rows as a payload encoding (okm's own keys stay in okm's order-preserving key encoding).
 
 ## History

@@ -33,6 +33,10 @@
 ## Phase 4 —— 使用方（在各仓库跟踪）
 
 - [ ] fluxen 和 reflux 从仓内副本切换到 acc 的 git 依赖。
-- [ ] DevTools wasm 解码器改用本仓库的 acc（需要时加 acc_derive）。
+- [ ] DevTools wasm 解码器改用本仓库的 acc（需要时加 acc_derive）；fluxen 的扩展仍归 fluxen（ADR-0005）。
 - [ ] fluxen 考虑对重复形状的批使用 typed records（例如 stamp 参数行）。
 - [ ] okm 评估 acc 的值层/类型化行作为负载编码；决定由 okm 做。
+
+## 阶段之外已落地
+
+- [x] `crates/acc-wasm` —— 通用 wasm 解码器（通用值、类型化记录批）、JS 加载器、Node 测试、入库的 wasm（ADR-0005）；acc-wasm 是独立 crate，用 `--target wasm32-unknown-unknown` 构建。

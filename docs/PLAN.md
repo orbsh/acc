@@ -33,6 +33,10 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 ## Phase 4 — consumers (tracked in their repositories)
 
 - [ ] fluxen and reflux switch from the in-tree copy to a git dependency on acc.
-- [ ] DevTools wasm decoder depends on acc (and acc_derive if needed) from this repository.
+- [ ] DevTools wasm decoder depends on acc (and acc_derive if needed) from this repository; fluxen's extension stays fluxen's (ADR-0005).
 - [ ] fluxen considers typed records for repeated-shape batches (e.g. stamp parameter rows).
 - [ ] okm evaluates acc's value layer / typed rows as a payload encoding; decision owned by okm.
+
+## Landed outside the phases
+
+- [x] `crates/acc-wasm` — generic wasm decoder (generic values, typed record batches), JS loader, Node test, committed wasm (ADR-0005); acc-wasm is its own standalone crate built with `--target wasm32-unknown-unknown`.
