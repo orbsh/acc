@@ -73,6 +73,7 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 - [ ] One map tag (`TAG_MAP = 10`): `count` + entries; each key is a varint where `0` introduces an inline string (`len` + UTF-8) and `n ≥ 1` is a vocabulary id; `TAG_MAP_VOCAB` (11) retired; `VERSION` 9 → 10.
 - [ ] Encoding is a read-only resolver: encode paths take `&Vocab`; the codec never interns; `Vocab::intern` stays caller-side; `decode_value` accepts maps with only inline keys and refuses id keys without a scope; duplicate keys are checked by resolved name across both forms.
 - [ ] Tests: mixed map, nested maps sharing the scope, scope-less inline map, id key without a scope refused, cross-form duplicate, old tag 11 refused, `TypedRecords` / `encode_with_spec` dynamic cells.
+- [ ] Schema-driven `Spec::Map` cells use the same key varint (`0` inline string, `n ≥ 1` scope id); schema grammar unchanged; encode/decode thread the optional scope into map cells; scope-less decode accepts inline keys and refuses id keys.
 - [ ] Downstream cutover: fluxen/reflux pins and goldens, acc-wasm rebuilt and Node golden updated, okm v2 pin updated (okm's adapter stops interning cold/overflow names — its `u16` dictionary cap falls back to inline strings instead of `VocabularyExhausted`).
 - [ ] Docs synced: ADR-0003 status and decisions 4–5, ADR-0006/0008/0010 mentions, README layers and idea 6, `docs/internals/value-codec.md`.
 

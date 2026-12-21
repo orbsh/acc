@@ -69,6 +69,7 @@
 - [ ] 一个 map tag（`TAG_MAP = 10`）：`count` + 条目；每个键是一个 varint，`0` 引出内联字符串（`len` + UTF-8），`n ≥ 1` 是词表 id；`TAG_MAP_VOCAB`（11）退役；`VERSION` 9 → 10。
 - [ ] 编码是只读解析器：编码路径收 `&Vocab`；编解码器从不 intern；`Vocab::intern` 仍归调用方；`decode_value` 接受只含内联键的 map，无作用域时拒收 id 键；重复键按解析后的名字跨两种形态检查。
 - [ ] 测试：混合 map、嵌套 map 共作用域、无作用域的内联 map、无作用域的 id 键拒收、跨形态重复、旧 tag 11 拒收、`TypedRecords` / `encode_with_spec` 的动态格。
+- [ ] schema 驱动的 `Spec::Map` 格使用同一种键 varint（`0` 内联字符串，`n ≥ 1` 作用域 id）；schema 语法不变；编解码把可选作用域穿进 map 格；无作用域解码接受内联键、拒收 id 键。
 - [ ] 下游切换：fluxen/reflux 依赖钉与 golden、acc-wasm 重建并更新 Node golden、okm v2 依赖钉（okm 适配器不再 intern 冷键/溢出键——它的 `u16` 字典到上限时退回内联字符串而不是 `VocabularyExhausted`）。
 - [ ] 同步文档：ADR-0003 状态与决策 4–5、ADR-0006/0008/0010 的提及、README 层次与想法 6、`docs/internals/value-codec.md`。
 
