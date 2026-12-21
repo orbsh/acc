@@ -31,7 +31,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 /// Wire format version: the first byte of every framed message (frames and uplink outflows).
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
