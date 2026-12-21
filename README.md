@@ -11,7 +11,7 @@ The schema is not an external IDL and not a second wire format: it is a first-cl
 ## Layers
 
 - **Declared values** — closed types encode their fields by the schema: a presence bitmap for optional fields, positional values in declaration order, no field names, no type bytes, no frame lengths. `AccWire` generates the codec for Rust types.
-- **The generic value layer** — an arbitrary JSON-shaped value (null, bool, int, uint, float, string, array, map) carries a one-byte type tag, then its payload. This is the schema-less escape hatch.
+- **The generic value layer** — an arbitrary value (null, bool, int, uint, float, string, bytes, array, ordered map) carries a one-byte type tag, then its payload. This is the schema-less escape hatch. The normal path uses the native `acc::Value` tree (`encode_value_with_spec`/`decode_value_with_spec`); `serde_json` forms and base64 are the interchange boundary only.
 - **Records** — a struct array in the generic layer: the field names are written once, then one tagged value list per row. Self-describing, no external schema.
 - **Typed records** — a schema-bearing record batch: the type descriptor travels in the batch as a tagged schema value (tag 0 + compact schema grammar), so cells carry no type tag; optional fields use a per-row presence bitmap; nested structs, lists and maps recurse.
 

@@ -55,6 +55,7 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 
 - [x] `Spec::Bytes(Option<usize>)` kind 11 with width code; fixed width checked on encode, variable length prefixed; JSON cells base64; generic tag 8 decodes to `acc:bytes:<base64>`; descriptor/JSON Schema forms.
 - [x] `serde_json` `preserve_order`; map encode/decode preserves insertion order.
+- [x] Native `acc::Value` (`encode_value_with_spec`/`decode_value_with_spec`, no JSON/base64 in the normal path; distinct Int/Uint; raw Bytes cells); JSON/base64 forms are the interchange boundary.
 - [x] `encode_with_spec` / `decode_with_spec` (schema supplied out of band, optional map-key vocab scope), exported from the crate root.
 - [ ] downstream cutover (fluxen/reflux goldens and version byte).
 

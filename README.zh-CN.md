@@ -11,7 +11,7 @@ schema 不是外部 IDL，也不是第二种线格式：它是带 tag 0（`TAG_S
 ## 层次
 
 - **声明值（declared values）**：闭合类型按 schema 编码字段：可选字段用 presence 位图，位置化的值按声明顺序写入，没有字段名、没有类型字节、没有帧长度。`AccWire` 为 Rust 类型生成编解码。
-- **通用值层（the generic value layer）**：任意 JSON 形状的值（null、bool、int、uint、float、string、array、map）带一个单字节类型 tag，然后是负载。这是无 schema 的逃生口。
+- **通用值层（the generic value layer）**：任意值（null、bool、int、uint、float、string、bytes、array、保序 map）带一个单字节类型 tag，然后是负载。这是无 schema 的逃生口。正常路径用原生 `acc::Value` 树（`encode_value_with_spec`/`decode_value_with_spec`）；`serde_json` 形态和 base64 只作为交换边界。
 - **Records**：通用层里的同构记录数组：字段名写一次，然后每行一个带 tag 的值列表。自描述，不需要外部 schema。
 - **Typed records**：带 schema 的记录批：类型描述符作为带 tag 的 schema 值（tag 0 + 紧凑 schema 语法）随批一起传输，所以每格不用带类型 tag；可选字段用每行的 presence 位图；嵌套结构、列表、map 递归处理。
 

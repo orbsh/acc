@@ -2,7 +2,7 @@
 
 > **Languages:** English (primary) · [中文](0008-transparent-bytes-ordered-maps-and-schema-rows.zh-CN.md)
 
-**Status:** Accepted (2026-12-21) — landed: `Spec::Bytes`, ordered `serde_json` maps, `encode_with_spec`/`decode_with_spec`, wire `VERSION = 8`.
+**Status:** Accepted (2026-12-21) — landed: `Spec::Bytes`, ordered maps, native `Value` codec (`encode_value_with_spec`/`decode_value_with_spec`), JSON boundary APIs (`encode_with_spec`/`decode_with_spec`, base64), wire `VERSION = 8`.
 
 ## Context
 
@@ -57,3 +57,5 @@ whose names live in an okm field-name dictionary. Two acc gaps blocked that:
   acc's main line moves to v8 with this change.
 - Map order becomes a caller-visible wire fact; tests lock byte equality across a decode/re-encode
   round trip.
+
+The normal codec path uses acc's own value tree, `acc::Value` (`Null`, `Bool`, `Int`, `Uint`, `Float`, `Str`, `Bytes`, `List`, and insertion-ordered `Map` pairs). `encode_value_with_spec` / `decode_value_with_spec` consume and produce it directly: no `serde_json` tree, no base64, distinct signed and unsigned integers (including zero), and raw bytes cells. The `serde_json` forms (`encode_with_spec`, `decode_with_spec`, `TypedRecords`) remain the interchange boundary; base64 (`acc:bytes:<base64>` and padded typed bytes strings) exists only there. Tests for base64 are boundary-conversion tests, not storage tests.

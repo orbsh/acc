@@ -2,7 +2,7 @@
 
 > **语言：** [English](0008-transparent-bytes-ordered-maps-and-schema-rows.md)（主版本） · 中文
 
-**状态：** Accepted（2026-12-21）——已落地：`Spec::Bytes`、保序的 `serde_json` Map、`encode_with_spec`/`decode_with_spec`、wire `VERSION = 8`。
+**状态：** Accepted（2026-12-21）——已落地：`Spec::Bytes`、保序 map、原生 `Value` 编解码（`encode_value_with_spec`/`decode_value_with_spec`）、JSON 边界 API（`encode_with_spec`/`decode_with_spec`、base64）、wire `VERSION = 8`。
 
 ## 背景
 
@@ -26,3 +26,5 @@
 - `Spec::Bytes` 在 JSON Schema 里导出为 `{"type":"string","x-acc-kind":"bytes"}`，定宽再加可选 `x-acc-len`；描述符形态是 `"bytes"` / `{"bytes": n}`。
 - 下游 fluxen/reflux 需要更新版本字节/golden，并决定是否接受保序 map；acc 主线随本次变更到 v8。
 - map 顺序成为调用方可见的线上事实；测试锁定解码再编码的字节一致。
+
+正常编解码路径使用 acc 自己的值树 `acc::Value`（`Null`、`Bool`、`Int`、`Uint`、`Float`、`Str`、`Bytes`、`List` 和保序 `Map` 对列表）。`encode_value_with_spec` / `decode_value_with_spec` 直接消费和产出它：没有 `serde_json` 树、没有 base64、有符号和无符号整数（包括零）保持区分、bytes 格是原始字节。`serde_json` 形态（`encode_with_spec`、`decode_with_spec`、`TypedRecords`）继续作为交换边界；base64（`acc:bytes:<base64>` 和带填充的类型化 bytes 字符串）只出现在那里。base64 的测试是边界转换测试，不是存储测试。
