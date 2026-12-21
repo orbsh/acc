@@ -104,7 +104,7 @@ type  = 0 UInt, 1 F64, 2 Str, 3 Bytes, 4 Bool, 5 Null, 6 Array, 7 Obj, 8 Int
 
 在那里 map **就是**一条 nTLV 列表：一串 `(id, type, len, value)` 条目，结构信息活在值里而不是每份文档的 schema 里；数组是 `id = 0` 的条目（id 从 1 起）；写出顺序是写者的队列顺序；composite 没有长度，由下一个 block 的 `count` 界定；head 的 bit 7 标记"拥有下一个 block"的条目，所以未知类型仍可跳过。okm v2 把整个 slot 退役了（okm ADR-0093），改成一行一份合并 acc 文档。
 
-acc 不保留"map 是 nTLV 列表"这条类型规则。map 有自己的 tag（`TAG_MAP = 10` 字符串键，`TAG_MAP_VOCAB = 11` 键 id）并且带元素数；array 是 tag 9，带元素数但不带键；schema 路径上的 struct 是按位次的，完全没有 id。留下来的是字节层面：`TAG_MAP_VOCAB` 的条目是 `[key id varint][带 tag 的值]` 对，按列表走——也就是旧的带键条目列表，去掉了逐条目长度、composite 位和 `id = 0`。okm 的字段名词典仍是持有 id 的表，只是现在装进 acc 的 `Vocab` 作用域，而不是在段编解码器内部读取。
+acc 不保留"map 是 nTLV 列表"这条类型规则。map 有自己的 tag（`TAG_MAP = 10` 字符串键，`TAG_MAP_VOCAB = 11` 键 id）并且带元素数；array 是 tag 9，带元素数但不带键；schema 路径上的 struct 是按位次的，完全没有 id。两种键模式是两个独立的 tag，从不在同一个 map 里混用：`TAG_MAP` 条目是 `[key len varint][UTF-8][带 tag 的值]`（键是带长度前缀的 UTF-8，没有键类型字节），`TAG_MAP_VOCAB` 条目是 `[key id varint][带 tag 的值]`；两者与 `TAG_ARRAY` 共用 `tag + count + entries` 的框法——这就是为什么布局读起来像一条条目数组，而类型是 map。留下来的是字节层面：`TAG_MAP_VOCAB` 的条目是 `[key id varint][带 tag 的值]` 对，按列表走——也就是旧的带键条目列表，去掉了逐条目长度、composite 位和 `id = 0`。okm 的字段名词典仍是持有 id 的表，只是现在装进 acc 的 `Vocab` 作用域，而不是在段编解码器内部读取。
 
 另一个 okm crate 保留了另一种 nTLV：`okm-series`（okm ADR-0046）的 body 是 `[tag varint][kind u8][payload]`，由记录长度定界，kind 为 `0 Bytes, 1 Str, 2 U64, 3 I64, 4 F64`，字符串字典分档用 kind `16 + k`；那既不是退役的动态段，也不是 acc。
 
