@@ -44,6 +44,13 @@
 - [x] `Spec::to_value` / `Spec::from_value` 保留为 JSON 描述符转换（显示/JSON Schema 交换），不是线上形态。
 - [x] 测试锁精确 schema 字节（tag 0、kind、optional 位），拒绝缺 tag / 未知 kind / 非法 optional 位，通用 `Value` 拒绝 tag 0；`crates/acc-wasm` 重建、Node golden 更新到 v6。
 
+## Phase 6 —— schema 引用通过 schema 词表（ADR-0007）
+
+- [x] schema 语法内增加 kind 10（`KIND_REF`）：optional 位 0x80 对引用照常有效；复合节点（`list`/`map`/`struct`）可引用，标量保持内联；不新增值 tag（`TAG_SCHEMA` 0 不变）。
+- [x] `crates/acc/src/schema_vocab.rs` 的 `SchemaVocab` / `SchemaVocabs`：调用方拥有的带作用域表（`VocabId` 作用域，注册表与 map 键 `Vocabs` 分开），id 从 1 起（0 非法），静态 `from_specs` 或只追加 `intern`，id 稳定，表项校验（深度 64、重复字段、≤64 可选字段）。
+- [x] 编码器内联根 schema、把匹配的嵌套复合节点替换成 2 字节引用：`Spec::encode_with_schema_vocab`、`TypedRecords::encode_with_schema_vocab`；解码器在任意位置解析引用（含外部根引用）：`Spec::decode_with_schema_vocab`、`TypedRecords::decode_with_schema_vocab`；未知 id、id 0、缺作用域、引用展开超深度 64、普通路径解 kind 10 全部拒绝。
+- [x] `VERSION` 6 → 7；测试在 `crates/acc/tests/schema_vocab.rs`（压缩与往返、可选引用、标量不引用、静态/动态表、错误路径、深度上限）；acc-wasm 重建、Node golden 更新。
+
 ## 阶段之外已落地
 
 - [x] `crates/acc-wasm` —— 通用 wasm 解码器（通用值、类型化记录批）、JS 加载器、Node 测试、入库的 wasm（ADR-0005）；acc-wasm 是独立 crate，用 `--target wasm32-unknown-unknown` 构建。

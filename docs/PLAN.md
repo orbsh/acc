@@ -44,6 +44,13 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 - [x] `Spec::to_value` / `Spec::from_value` kept as JSON descriptor conversion for display/JSON Schema interchange, not wire.
 - [x] Tests lock exact schema bytes (tag 0, kinds, optional bit), reject missing tag / unknown kind / stray optional flag, and generic `Value` refuses tag 0; `crates/acc-wasm` rebuilt and its Node golden updated for v6.
 
+## Phase 6 — schema references via a schema vocabulary (ADR-0007)
+
+- [x] Schema kind 10 (`KIND_REF`) inside the schema grammar: optional flag bit 7 works on refs; compound nodes (`list`/`map`/`struct`) may reference, scalars stay inline; no new value tag (`TAG_SCHEMA` 0 unchanged).
+- [x] `SchemaVocab` / `SchemaVocabs` in `crates/acc/src/schema_vocab.rs`: caller-owned scoped table (`VocabId` scope, separate registry from map-key `Vocabs`), ids from 1 (0 invalid), static `from_specs` or append-only `intern`, ids stable, entries validated (depth 64, duplicate fields, ≤64 optionals).
+- [x] Encoders write the root schema inline and replace matching nested compounds with 2-byte refs: `Spec::encode_with_schema_vocab`, `TypedRecords::encode_with_schema_vocab`; decoders resolve refs anywhere including a root ref: `Spec::decode_with_schema_vocab`, `TypedRecords::decode_with_schema_vocab`; unknown id, id 0, missing scope, ref-expanded depth > 64 and plain decode of kind 10 all refused.
+- [x] `VERSION` 6 → 7; tests in `crates/acc/tests/schema_vocab.rs` (compression + roundtrip, optional refs, scalar never referenced, static/dynamic tables, errors, depth cap); acc-wasm rebuilt and Node golden updated.
+
 ## Landed outside the phases
 
 - [x] `crates/acc-wasm` — generic wasm decoder (generic values, typed record batches), JS loader, Node test, committed wasm (ADR-0005); acc-wasm is its own standalone crate built with `--target wasm32-unknown-unknown`.

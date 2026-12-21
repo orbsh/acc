@@ -8,3 +8,4 @@
 - [0004 — JSON Schema is an interchange for the acc schema tree](0004-json-schema-is-an-interchange.md)
 - [0005 — The generic decoder lives with the format; the fluxen inspector stays in fluxen](0005-the-generic-decoder-lives-with-the-format.md)
 - [0006 — The schema is a first-class tagged value with its own encoding](0006-schema-is-a-tagged-compact-value.md)
+- [0007 — Schema references travel through a caller-owned schema vocabulary](0007-schema-references-use-a-schema-vocabulary.md)

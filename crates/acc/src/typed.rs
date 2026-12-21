@@ -2,13 +2,15 @@
 //!
 //! A batch is `[schema][row count][row]*`. The schema is a `Spec` tree encoded as a first-class
 //! acc value: tag 0 followed by the compact schema grammar (kind bytes, field names, an optional
-//! bit on struct field kinds). Rows are JSON objects keyed by field name, written positionally in
-//! declaration order with no per-cell type tag, and every struct carries a presence bitmap over
-//! its optional fields.
+//! bit on struct field kinds; kind 10 is a reference into a caller-owned schema vocabulary,
+//! ADR-0007). Rows are JSON objects keyed by field name, written positionally in declaration
+//! order with no per-cell type tag, and every struct carries a presence bitmap over its optional
+//! fields.
 
 use serde_json::{Map, Number, Value};
 use std::collections::BTreeSet;
 
+use super::schema_vocab::{SchemaVocab, SchemaVocabs};
 use super::{
     Decode, Encode, Error, Reader, TAG_SCHEMA, Vocab, VocabId, Vocabs, Writer, decode_value,
     decode_value_vocab, encode_value, encode_value_vocab, read_bits, write_bits,
@@ -24,6 +26,8 @@ const KIND_DYNAMIC: u8 = 6;
 const KIND_LIST: u8 = 7;
 const KIND_MAP: u8 = 8;
 const KIND_STRUCT: u8 = 9;
+/// A reference to a schema in the declared schema vocabulary: a varint id follows (ADR-0007).
+const KIND_REF: u8 = 10;
 /// Bit 7 of a struct field's kind byte marks the field optional; the low 7 bits are the kind id.
 const OPTIONAL_BIT: u8 = 0x80;
 
@@ -242,7 +246,7 @@ pub(crate) fn check_fields(fields: &[Field]) -> Result<(), Error> {
 impl Encode for Spec {
     fn encode(&self, w: &mut Writer) -> Result<(), Error> {
         w.put_u8(TAG_SCHEMA);
-        write_spec(self, false, w, 1)
+        write_spec(self, false, w, 1, None, false)
     }
 }
 
@@ -254,27 +258,62 @@ impl Decode for Spec {
                 "schema: expected the schema tag {TAG_SCHEMA:#04x}, got {tag:#04x}"
             )));
         }
-        decode_schema_spec(r, 1)
+        decode_schema_spec(r, 1, None)
     }
 }
 
-fn write_spec(spec: &Spec, optional: bool, w: &mut Writer, depth: usize) -> Result<(), Error> {
+impl Spec {
+    /// Encode the schema with its root inline and nested compound nodes referenced when they
+    /// match a table entry of the declared schema-vocabulary scope (ADR-0007). Scalars are never
+    /// referenced (a ref is two bytes, a scalar is one).
+    pub fn encode_with_schema_vocab(
+        &self,
+        w: &mut Writer,
+        schemas: &SchemaVocabs,
+        id: VocabId,
+    ) -> Result<(), Error> {
+        let vocab = schemas
+            .get(id)
+            .ok_or_else(|| super::vocab::scope_error(id))?;
+        w.put_u8(TAG_SCHEMA);
+        write_spec(self, false, w, 1, Some(vocab), false)
+    }
+
+    /// Decode a schema that may contain references (kind 10), resolving them in the declared
+    /// schema-vocabulary scope. The root may be a reference too; the encoder only writes refs
+    /// for nested nodes, so a root ref is accepted from foreign producers.
+    pub fn decode_with_schema_vocab(
+        r: &mut Reader<'_>,
+        schemas: &SchemaVocabs,
+        id: VocabId,
+    ) -> Result<Self, Error> {
+        let vocab = schemas
+            .get(id)
+            .ok_or_else(|| super::vocab::scope_error(id))?;
+        let tag = r.get_u8()?;
+        if tag != TAG_SCHEMA {
+            return Err(Error::Value(format!(
+                "schema: expected the schema tag {TAG_SCHEMA:#04x}, got {tag:#04x}"
+            )));
+        }
+        decode_schema_spec(r, 1, Some(vocab))
+    }
+}
+
+pub(crate) fn validate_spec(spec: &Spec) -> Result<(), Error> {
+    validate_spec_at(spec, 1)
+}
+
+fn validate_spec_at(spec: &Spec, depth: usize) -> Result<(), Error> {
     if depth > MAX_DEPTH {
         return Err(Error::Value(format!("schema: nesting exceeds {MAX_DEPTH}")));
     }
-    let mut code = kind_id(spec);
-    if optional {
-        code |= OPTIONAL_BIT;
-    }
-    w.put_u8(code);
     match spec {
-        Spec::List(inner) | Spec::Map(inner) => write_spec(inner, false, w, depth + 1),
+        Spec::List(inner) | Spec::Map(inner) => validate_spec_at(inner, depth + 1),
         Spec::Struct(fields) => {
             check_fields(fields)?;
-            w.put_usize(fields.len());
             for f in fields {
-                w.put_str(&f.name);
-                write_spec(&f.ty, f.optional, w, depth + 1)?;
+                validate_spec_at(&f.ty, depth + 1)?;
             }
             Ok(())
         }
@@ -282,26 +321,104 @@ fn write_spec(spec: &Spec, optional: bool, w: &mut Writer, depth: usize) -> Resu
     }
 }
 
-fn decode_schema_spec(r: &mut Reader<'_>, depth: usize) -> Result<Spec, Error> {
+pub(crate) fn spec_depth(spec: &Spec) -> usize {
+    match spec {
+        Spec::List(inner) | Spec::Map(inner) => 1 + spec_depth(inner),
+        Spec::Struct(fields) => {
+            1 + fields.iter().map(|f| spec_depth(&f.ty)).max().unwrap_or(0)
+        }
+        _ => 1,
+    }
+}
+
+fn is_compound(spec: &Spec) -> bool {
+    matches!(spec, Spec::List(_) | Spec::Map(_) | Spec::Struct(_))
+}
+
+fn write_spec(
+    spec: &Spec,
+    optional: bool,
+    w: &mut Writer,
+    depth: usize,
+    schemas: Option<&SchemaVocab>,
+    allow_ref: bool,
+) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!("schema: nesting exceeds {MAX_DEPTH}")));
+    }
+    if allow_ref
+        && is_compound(spec)
+        && let Some(vocab) = schemas
+        && let Some(id) = vocab.id_of(spec)
+    {
+        if depth + spec_depth(spec) - 1 > MAX_DEPTH {
+            return Err(Error::Value(format!(
+                "schema: nesting exceeds {MAX_DEPTH}"
+            )));
+        }
+        let mut code = KIND_REF;
+        if optional {
+            code |= OPTIONAL_BIT;
+        }
+        w.put_u8(code);
+        w.put_varint(id);
+        return Ok(());
+    }
+    let mut code = kind_id(spec);
+    if optional {
+        code |= OPTIONAL_BIT;
+    }
+    w.put_u8(code);
+    match spec {
+        Spec::List(inner) | Spec::Map(inner) => {
+            write_spec(inner, false, w, depth + 1, schemas, true)
+        }
+        Spec::Struct(fields) => {
+            check_fields(fields)?;
+            w.put_usize(fields.len());
+            for f in fields {
+                w.put_str(&f.name);
+                write_spec(&f.ty, f.optional, w, depth + 1, schemas, true)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn decode_schema_spec(
+    r: &mut Reader<'_>,
+    depth: usize,
+    schemas: Option<&SchemaVocab>,
+) -> Result<Spec, Error> {
     let byte = r.get_u8()?;
     if byte & OPTIONAL_BIT != 0 {
         return Err(Error::Value(
             "schema: the optional flag is only valid on a struct field".into(),
         ));
     }
-    decode_schema_kind(byte & !OPTIONAL_BIT, r, depth)
+    decode_schema_kind(byte & !OPTIONAL_BIT, r, depth, schemas)
 }
 
-fn decode_schema_field_spec(r: &mut Reader<'_>, depth: usize) -> Result<(Spec, bool), Error> {
+fn decode_schema_field_spec(
+    r: &mut Reader<'_>,
+    depth: usize,
+    schemas: Option<&SchemaVocab>,
+) -> Result<(Spec, bool), Error> {
     let byte = r.get_u8()?;
     let optional = byte & OPTIONAL_BIT != 0;
     Ok((
-        decode_schema_kind(byte & !OPTIONAL_BIT, r, depth)?,
+        decode_schema_kind(byte & !OPTIONAL_BIT, r, depth, schemas)?,
         optional,
     ))
 }
 
-fn decode_schema_kind(kind: u8, r: &mut Reader<'_>, depth: usize) -> Result<Spec, Error> {
+fn decode_schema_kind(
+    kind: u8,
+    r: &mut Reader<'_>,
+    depth: usize,
+    schemas: Option<&SchemaVocab>,
+) -> Result<Spec, Error> {
     if depth > MAX_DEPTH {
         return Err(Error::Value(format!("schema: nesting exceeds {MAX_DEPTH}")));
     }
@@ -313,18 +430,50 @@ fn decode_schema_kind(kind: u8, r: &mut Reader<'_>, depth: usize) -> Result<Spec
         KIND_FLOAT => Ok(Spec::Float),
         KIND_STR => Ok(Spec::Str),
         KIND_DYNAMIC => Ok(Spec::Dynamic),
-        KIND_LIST => Ok(Spec::List(Box::new(decode_schema_spec(r, depth + 1)?))),
-        KIND_MAP => Ok(Spec::Map(Box::new(decode_schema_spec(r, depth + 1)?))),
+        KIND_LIST => Ok(Spec::List(Box::new(decode_schema_spec(
+            r,
+            depth + 1,
+            schemas,
+        )?))),
+        KIND_MAP => Ok(Spec::Map(Box::new(decode_schema_spec(
+            r,
+            depth + 1,
+            schemas,
+        )?))),
         KIND_STRUCT => {
             let count = r.get_usize()?;
             let mut fields = Vec::with_capacity(count.min(r.remaining()));
             for _ in 0..count {
                 let name = r.get_str()?;
-                let (ty, optional) = decode_schema_field_spec(r, depth + 1)?;
+                let (ty, optional) = decode_schema_field_spec(r, depth + 1, schemas)?;
                 fields.push(Field { name, ty, optional });
             }
             check_fields(&fields)?;
             Ok(Spec::Struct(fields))
+        }
+        KIND_REF => {
+            let vocab = schemas.ok_or_else(|| {
+                Error::Value(
+                    "schema references (kind 10) need a schema vocabulary scope".into(),
+                )
+            })?;
+            let id = r.get_varint()?;
+            if id == 0 {
+                return Err(Error::Value(format!(
+                    "schema vocabulary {}: schema id 0 is invalid",
+                    vocab.id()
+                )));
+            }
+            let spec = vocab.get(id).ok_or_else(|| {
+                Error::Value(format!(
+                    "schema vocabulary {}: unknown schema id {id}",
+                    vocab.id()
+                ))
+            })?;
+            if depth + spec_depth(spec) - 1 > MAX_DEPTH {
+                return Err(Error::Value(format!("schema: nesting exceeds {MAX_DEPTH}")));
+            }
+            Ok(spec.clone())
         }
         other => Err(Error::Value(format!("schema: unknown kind id {other}"))),
     }
@@ -401,6 +550,43 @@ impl TypedRecords {
         let mut rows = Vec::with_capacity(cap);
         for _ in 0..n {
             rows.push(decode_struct(fields, r, 1, Some(vocab))?);
+        }
+        Ok(TypedRecords { schema, rows })
+    }
+
+    /// Encode a batch whose schema's nested compound nodes may become references (schema kind
+    /// 10) to entries of the schema vocabulary in scope `id` (ADR-0007). The root schema stays
+    /// inline; dynamic cells use inline generic values here (combine with map-key vocabulary on
+    /// the plain path if needed).
+    pub fn encode_with_schema_vocab(
+        &self,
+        w: &mut Writer,
+        schemas: &SchemaVocabs,
+        id: VocabId,
+    ) -> Result<(), Error> {
+        let fields = top_fields(&self.schema)?;
+        self.schema.encode_with_schema_vocab(w, schemas, id)?;
+        w.put_usize(self.rows.len());
+        let mut vocab: Option<&mut Vocab> = None;
+        for row in &self.rows {
+            encode_struct(fields, row, w, 1, &mut vocab)?;
+        }
+        Ok(())
+    }
+
+    /// Decode a batch encoded by [`TypedRecords::encode_with_schema_vocab`] under scope `id`.
+    pub fn decode_with_schema_vocab(
+        r: &mut Reader<'_>,
+        schemas: &SchemaVocabs,
+        id: VocabId,
+    ) -> Result<Self, Error> {
+        let schema = Spec::decode_with_schema_vocab(r, schemas, id)?;
+        let fields = top_fields(&schema)?;
+        let n = r.get_usize()?;
+        let cap = n.min(r.remaining());
+        let mut rows = Vec::with_capacity(cap);
+        for _ in 0..n {
+            rows.push(decode_struct(fields, r, 1, None)?);
         }
         Ok(TypedRecords { schema, rows })
     }

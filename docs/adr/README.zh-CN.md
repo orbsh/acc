@@ -8,3 +8,4 @@
 - [0004 — JSON Schema 是 acc schema 树的交换表示](0004-json-schema-is-an-interchange.zh-CN.md)
 - [0005 — 通用解码器留在格式侧；fluxen 的检查器留在 fluxen](0005-the-generic-decoder-lives-with-the-format.zh-CN.md)
 - [0006 — schema 是一等类型值，带自己的标记和紧凑编码](0006-schema-is-a-tagged-compact-value.zh-CN.md)
+- [0007 — schema 引用通过调用方拥有的 schema 词表传输](0007-schema-references-use-a-schema-vocabulary.zh-CN.md)

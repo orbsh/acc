@@ -19,7 +19,8 @@ a schema": a schema value looks like any map.
 1. **Tag 0 is the schema.** The value tag space starts with `TAG_SCHEMA = 0`; the generic
    JSON-shaped value tags shift by one (`TAG_NULL = 1` … `TAG_MAP_VOCAB = 11`). `VERSION` 5 → 6.
 2. **Compact schema grammar after the tag.** One byte kind id per node: `null 0`, `bool 1`,
-   `int 2`, `uint 3`, `float 4`, `str 5`, `dyn 6`, `list 7`, `map 8`, `struct 9`. `list`/`map` are
+   `int 2`, `uint 3`, `float 4`, `str 5`, `dyn 6`, `list 7`, `map 8`, `struct 9`, `ref 10`
+   (ADR-0007). `list`/`map` are
    followed by one nested schema; `struct` is a field count varint, then per field the name
    (length + UTF-8), a kind byte whose bit 7 is the optional flag, and the nested schema for
    compound kinds. Depth cap 64, duplicate field names refused, at most 64 optional fields per

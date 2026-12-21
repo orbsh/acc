@@ -14,8 +14,8 @@
 //!   one value list per row — the names are the shape, not the data.
 //! * **Typed records** — a record batch whose schema travels in the batch. The schema is a `Spec`
 //!   tree encoded as a first-class acc value: tag `TAG_SCHEMA` (0) followed by a compact schema
-//!   grammar, not by a generic value map. Rows carry no per-cell type tag and optional fields
-//!   ride a presence bitmap (ADR-0002).
+//!   grammar (kind 10 is a reference into a caller-owned [`SchemaVocab`]), not by a generic value
+//!   map. Rows carry no per-cell type tag and optional fields ride a presence bitmap (ADR-0002).
 //!
 //! A framed message on the wire is one version byte (`VERSION`) followed by the encoded value.
 //! Integers are unsigned LEB128 varints (7 bits per byte, high bit = continuation) and signed
@@ -41,15 +41,16 @@ use std::collections::HashMap;
 use std::fmt;
 
 mod json_schema;
+mod schema_vocab;
 mod typed;
 mod vocab;
+pub use schema_vocab::{SchemaVocab, SchemaVocabs};
 pub use typed::{Field, MAX_DEPTH, Spec, TypedRecords};
 pub use vocab::{Vocab, VocabId, Vocabs};
 
 /// Wire format version: the first byte of every framed message (frames and uplink outflows).
-/// v6 moves `TAG_SCHEMA` to the front of the tag space (0) and gives the schema its own compact
-/// encoding; the generic value tags shift by one (null is 1, map vocab is 11).
-pub const VERSION: u8 = 6;
+/// v7 adds schema references (schema kind 10) resolved through a caller-owned [`SchemaVocab`].
+pub const VERSION: u8 = 7;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -1137,12 +1138,13 @@ mod tests {
 
     #[test]
     fn frame_version_is_checked() {
+        let bad = VERSION.wrapping_add(1);
         let mut w = Writer::new();
-        w.put_u8(7);
+        w.put_u8(bad);
         let bytes = w.into_vec();
         assert!(matches!(
             decode_frame::<Value>(&bytes),
-            Err(Error::Version(7))
+            Err(Error::Version(v)) if v == bad
         ));
     }
 }

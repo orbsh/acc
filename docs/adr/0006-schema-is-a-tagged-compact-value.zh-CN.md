@@ -18,7 +18,7 @@ ADR-0002 让 schema 成为 acc 值的方式是通过通用值层编码 `Spec`：
 1. **tag 0 是 schema。** 值 tag 空间以 `TAG_SCHEMA = 0` 开头；通用 JSON 形状值层 tag 整体顺移
    一位（`TAG_NULL = 1` … `TAG_MAP_VOCAB = 11`）。`VERSION` 5 → 6。
 2. **tag 之后是紧凑 schema 语法。** 每个节点一个字节 kind id：`null 0`、`bool 1`、`int 2`、
-   `uint 3`、`float 4`、`str 5`、`dyn 6`、`list 7`、`map 8`、`struct 9`。`list`/`map` 后跟一个
+   `uint 3`、`float 4`、`str 5`、`dyn 6`、`list 7`、`map 8`、`struct 9`、`ref 10`（ADR-0007）。`list`/`map` 后跟一个
    嵌套 schema；`struct` 是字段数 varint，然后每个字段是名字（长度 + UTF-8）、一个 kind 字节
    （最高位 0x80 表示 optional）、复合类型再跟嵌套 schema。深度上限 64，重复字段名拒收，每个
    struct 最多 64 个可选字段（行 presence 位图是 u64）。

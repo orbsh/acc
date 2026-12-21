@@ -13,7 +13,7 @@
 ## 决定
 
 1. **类型化记录批 = schema + 行。** 线布局是 `[schema][行数][行]*`。顶层 schema 必须是 `struct`：它的字段就是列，每行是一个以字段名为键的 JSON 对象（线上按声明顺序位置化写格）。没有逐格类型 tag，也没有行长。
-2. **schema 是一等 acc 值（ADR-0006）。** `Spec` 描述符写成 tag 0（`TAG_SCHEMA`）加紧凑 schema 语法：每个节点一个 kind 字节（struct、list、map、标量），struct 带字段数和字段名与 optional 位，可以任意嵌套（struct 套 struct、struct 的列表、struct 的 map）。它随批一起走，用格式自己的读写器读取，不需要外部 IDL，也不需要第二种线格式来表示类型。JSON 形状的描述符树（`Spec::to_value` / `Spec::from_value`）是显示和 JSON Schema 交换形态，不是线上形态。描述符词表：
+2. **schema 是一等 acc 值（ADR-0006）。** `Spec` 描述符写成 tag 0（`TAG_SCHEMA`）加紧凑 schema 语法：每个节点一个 kind 字节（struct、list、map、标量），struct 带字段数和字段名与 optional 位，可以任意嵌套（struct 套 struct、struct 的列表、struct 的 map）。它随批一起走，用格式自己的读写器读取，不需要外部 IDL，也不需要第二种线格式来表示类型。JSON 形状的描述符树（`Spec::to_value` / `Spec::from_value`）是显示和 JSON Schema 交换形态，不是线上形态。复合子树可以经调用方拥有的 schema 词表引用（kind 10，ADR-0007）；根保持内联。描述符词表：
    - 简单类型写成字符串：`null`、`bool`、`int`（有符号 zigzag varint）、`uint`（无符号 LEB128 varint）、`float`（f64 小端）、`str`（长度 varint + UTF-8）、`dynamic`（通用值层，带 tag）；
    - `{"list": <spec>}`、`{"map": <spec>}`（字符串键，值为 `<spec>`）；
    - `{"struct": [{"name": <str>, "type": <spec>, "optional": true}...]}`——`optional` 只在为真时写。

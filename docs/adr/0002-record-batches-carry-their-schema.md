@@ -19,7 +19,8 @@ That is one point on a spectrum. JSON, CBOR and MessagePack repeat the keys on e
    (struct in struct, list of structs, map of structs). It travels inside the batch, is read by the
    format's own reader/writer, and needs no external IDL and no second line format for types. The
    JSON-shaped descriptor tree (`Spec::to_value` / `Spec::from_value`) is a display and JSON Schema
-   interchange form, not the wire form. The descriptor vocabulary:
+   interchange form, not the wire form. Compound subtrees may be referenced through a caller-owned
+   schema vocabulary (kind 10, ADR-0007); the root stays inline. The descriptor vocabulary:
    - simple kinds as strings: `null`, `bool`, `int` (signed zigzag varint), `uint` (unsigned LEB128 varint), `float` (f64 little-endian), `str` (length varint + UTF-8), `dynamic` (the generic value layer, tag included);
    - `{"list": <spec>}`, `{"map": <spec>}` (string keys, values of `<spec>`);
    - `{"struct": [{"name": <str>, "type": <spec>, "optional": true}...]}` — `optional` is written only when true.

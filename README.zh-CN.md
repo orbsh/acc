@@ -6,7 +6,7 @@ acc 是一个 schema 驱动的二进制线格式。名字来自 aggregate（聚�
 
 ## 主卖点：schema 就是 acc
 
-schema 不是外部 IDL，也不是第二种线格式：它是带 tag 0（`TAG_SCHEMA`）的一等 acc 值，后面跟它自己的紧凑 schema 语法——每个节点一个 kind 字节（struct、list、map、标量），struct 带字段名和 optional 位，嵌套深度跟着数据走。它随数据一起传输，可以比较、求哈希，用同一套 `Reader`/`Writer` 读写，并且能和数据一样任意嵌套（struct 套 struct、struct 的 list、struct 的 map）。带类型的记录批完全自描述：自己携带 schema，解码前不需要注册任何东西，也没有一条独立的 schema 信道需要同步。`Spec::to_value` / `Spec::from_value` 产出的 JSON 形状描述符树只是显示和交换形态，不是线上形态。自描述层还配了一个通用 wasm 解码器（`crates/acc-wasm`），不依赖任何词表就能解码值字节和类型化记录批。JSON Schema 只是这棵树的一种交换表示。
+schema 不是外部 IDL，也不是第二种线格式：它是带 tag 0（`TAG_SCHEMA`）的一等 acc 值，后面跟它自己的紧凑 schema 语法——每个节点一个 kind 字节（struct、list、map、标量，或 kind 10 = 引用调用方拥有的 schema 词表），struct 带字段名和 optional 位，嵌套深度跟着数据走。根 schema 保持内联以维持自描述；调用方声明 schema 词表作用域后，嵌套的复合 schema 可以用 2 字节引用。它随数据一起传输，可以比较、求哈希，用同一套 `Reader`/`Writer` 读写，并且能和数据一样任意嵌套（struct 套 struct、struct 的 list、struct 的 map）。带类型的记录批完全自描述：自己携带 schema，解码前不需要注册任何东西，也没有一条独立的 schema 信道需要同步。`Spec::to_value` / `Spec::from_value` 产出的 JSON 形状描述符树只是显示和交换形态，不是线上形态。自描述层还配了一个通用 wasm 解码器（`crates/acc-wasm`），不依赖任何词表就能解码值字节和类型化记录批。JSON Schema 只是这棵树的一种交换表示。
 
 ## 层次
 
@@ -15,7 +15,7 @@ schema 不是外部 IDL，也不是第二种线格式：它是带 tag 0（`TAG_S
 - **Records**：通用层里的同构记录数组：字段名写一次，然后每行一个带 tag 的值列表。自描述，不需要外部 schema。
 - **Typed records**：带 schema 的记录批：类型描述符作为带 tag 的 schema 值（tag 0 + 紧凑 schema 语法）随批一起传输，所以每格不用带类型 tag；可选字段用每行的 presence 位图；嵌套结构、列表、map 递归处理。
 
-带帧的消息是一个版本字节（`VERSION`，当前为 6）加编码后的值。值 tag 0 是 schema 值；通用值层的 tag 从 1 开始。无符号整数用 LEB128 varint，有符号整数用 zigzag varint；非最小 varint 拒收。
+带帧的消息是一个版本字节（`VERSION`，当前为 7）加编码后的值。值 tag 0 是 schema 值（schema kind 10 是 schema 词表引用）；通用值层的 tag 从 1 开始。无符号整数用 LEB128 varint，有符号整数用 zigzag varint；非最小 varint 拒收。
 
 ## 想法
 
@@ -31,7 +31,7 @@ schema 不是外部 IDL，也不是第二种线格式：它是带 tag 0（`TAG_S
 
 5. **JSON Schema 是交换格式，不是定义。** acc 的 schema 树是主形态。`Spec::to_json_schema` / `Spec::from_json_schema` 双向转换，嵌套 schema 也包含在内：`struct` → 带 `properties`/`required`/`additionalProperties: false` 的 object，optional → 从 `required` 省略，list → `items`，map → `additionalProperties`，dynamic → `true`，标量 → 对应 JSON 类型。JSON Schema 的 object 不承载字段顺序，所以顺序放在 `x-acc-order` 里；JSON 混在一起的符号性放在 `x-acc-kind: "uint"` 里。导入只接受这个结构子集，不认识的断言关键字（pattern、enum、ref、带声明字段的开放对象）直接拒绝而不是悄悄丢掉。
 
-6. **词表接口让 map 键数字化。** 高频 map 键可以换成数字 id，通过调用方拥有、带外传递的带作用域词表解析。每张词表有一个 `VocabId` 作用域和独立的 id 空间（id 从 1 开始，永不复用）；消费处在编码/解码时声明作用域 id，词表从不写进编码值，形态是静态的或只追加的。结构不需要这个：带类型的记录批把字段名在 schema 头里写一次，所以词表只服务动态 map 面。
+6. **词表接口让 map 键数字化。** 高频 map 键可以换成数字 id，通过调用方拥有、带外传递的带作用域词表解析。每张词表有一个 `VocabId` 作用域和独立的 id 空间（id 从 1 开始，永不复用）；消费处在编码/解码时声明作用域 id，词表从不写进编码值，形态是静态的或只追加的。结构不需要这个：带类型的记录批把字段名在 schema 头里写一次，所以词表只服务动态 map 面。独立的 schema 词表对复合 schema 子树做同样的事：`SchemaVocab`/`SchemaVocabs`（同样是带作用域、带外、id 从 1 起、静态或只追加的形态，独立注册表所以不会和键名 id 相撞）支撑 schema kind 10 引用；根 schema 保持内联，重复的嵌套 schema 只花 2 字节。
 
 7. **它的边界。** acc 不是有序键编码（字节序要等于值序时用定宽大端或前缀单调整数），不是列式，也不打算靠字段跳过做前向兼容：闭合 schema 的演进靠版本或 schema 身份，而不是给每个字段付 tag。
 
