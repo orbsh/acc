@@ -9,7 +9,8 @@ use serde_json::{Map, Number, Value};
 use std::collections::BTreeSet;
 
 use super::{
-    Decode, Encode, Error, Reader, Writer, decode_value, encode_value, read_bits, write_bits,
+    Decode, Encode, Error, Reader, Vocab, VocabId, Vocabs, Writer, decode_value,
+    decode_value_vocab, encode_value, encode_value_vocab, read_bits, write_bits,
 };
 
 /// Maximum nesting depth of a schema tree and of the values that follow it.
@@ -247,10 +248,55 @@ impl Encode for TypedRecords {
         let fields = top_fields(&self.schema)?;
         self.schema.encode(w)?;
         w.put_usize(self.rows.len());
+        let mut vocab: Option<&mut Vocab> = None;
         for row in &self.rows {
-            encode_struct(fields, row, w, 1)?;
+            encode_struct(fields, row, w, 1, &mut vocab)?;
         }
         Ok(())
+    }
+}
+
+impl TypedRecords {
+    /// Encode with the map keys of `dynamic` cells interned under the vocabulary scope `id`
+    /// (ADR-0003). The struct's field names stay in the schema header; only dynamic maps use
+    /// ids. The consumer declares the scope here.
+    pub fn encode_with_vocab(
+        &self,
+        w: &mut Writer,
+        vocabs: &mut Vocabs,
+        id: VocabId,
+    ) -> Result<(), Error> {
+        let fields = top_fields(&self.schema)?;
+        self.schema.encode(w)?;
+        w.put_usize(self.rows.len());
+        let vocab = vocabs
+            .get_mut(id)
+            .ok_or_else(|| crate::vocab::scope_error(id))?;
+        let mut vocab: Option<&mut Vocab> = Some(vocab);
+        for row in &self.rows {
+            encode_struct(fields, row, w, 1, &mut vocab)?;
+        }
+        Ok(())
+    }
+
+    /// Decode a batch encoded by [`TypedRecords::encode_with_vocab`] under scope `id`.
+    pub fn decode_with_vocab(
+        r: &mut Reader<'_>,
+        vocabs: &Vocabs,
+        id: VocabId,
+    ) -> Result<Self, Error> {
+        let schema = Spec::decode(r)?;
+        let fields = top_fields(&schema)?;
+        let n = r.get_usize()?;
+        let vocab = vocabs
+            .get(id)
+            .ok_or_else(|| crate::vocab::scope_error(id))?;
+        let cap = n.min(r.remaining());
+        let mut rows = Vec::with_capacity(cap);
+        for _ in 0..n {
+            rows.push(decode_struct(fields, r, 1, Some(vocab))?);
+        }
+        Ok(TypedRecords { schema, rows })
     }
 }
 
@@ -262,7 +308,7 @@ impl Decode for TypedRecords {
         let cap = n.min(r.remaining());
         let mut rows = Vec::with_capacity(cap);
         for _ in 0..n {
-            rows.push(decode_struct(fields, r, 1)?);
+            rows.push(decode_struct(fields, r, 1, None)?);
         }
         Ok(TypedRecords { schema, rows })
     }
@@ -291,6 +337,7 @@ fn encode_struct(
     value: &Value,
     w: &mut Writer,
     depth: usize,
+    vocab: &mut Option<&mut Vocab>,
 ) -> Result<(), Error> {
     if depth > MAX_DEPTH {
         return Err(Error::Value(format!(
@@ -322,7 +369,7 @@ fn encode_struct(
     }
     for f in fields {
         match obj.get(&f.name) {
-            Some(v) => encode_spec(&f.ty, v, w, depth + 1)?,
+            Some(v) => encode_spec(&f.ty, v, w, depth + 1, vocab)?,
             None if f.optional => {}
             None => {
                 return Err(Error::Value(format!(
@@ -335,7 +382,13 @@ fn encode_struct(
     Ok(())
 }
 
-fn encode_spec(spec: &Spec, value: &Value, w: &mut Writer, depth: usize) -> Result<(), Error> {
+fn encode_spec(
+    spec: &Spec,
+    value: &Value,
+    w: &mut Writer,
+    depth: usize,
+    vocab: &mut Option<&mut Vocab>,
+) -> Result<(), Error> {
     if depth > MAX_DEPTH {
         return Err(Error::Value(format!(
             "typed records: nesting exceeds {MAX_DEPTH}"
@@ -384,12 +437,15 @@ fn encode_spec(spec: &Spec, value: &Value, w: &mut Writer, depth: usize) -> Resu
             }
             None => Err(type_error("a string", value)),
         },
-        Spec::Dynamic => encode_value(value, w),
+        Spec::Dynamic => match vocab.as_deref_mut() {
+            Some(v) => encode_value_vocab(value, v, w),
+            None => encode_value(value, w),
+        },
         Spec::List(inner) => match value {
             Value::Array(items) => {
                 w.put_usize(items.len());
                 for item in items {
-                    encode_spec(inner, item, w, depth + 1)?;
+                    encode_spec(inner, item, w, depth + 1, vocab)?;
                 }
                 Ok(())
             }
@@ -400,17 +456,22 @@ fn encode_spec(spec: &Spec, value: &Value, w: &mut Writer, depth: usize) -> Resu
                 w.put_usize(map.len());
                 for (k, v) in map {
                     w.put_str(k);
-                    encode_spec(inner, v, w, depth + 1)?;
+                    encode_spec(inner, v, w, depth + 1, vocab)?;
                 }
                 Ok(())
             }
             other => Err(type_error("an object", other)),
         },
-        Spec::Struct(fields) => encode_struct(fields, value, w, depth),
+        Spec::Struct(fields) => encode_struct(fields, value, w, depth, vocab),
     }
 }
 
-fn decode_struct(fields: &[Field], r: &mut Reader<'_>, depth: usize) -> Result<Value, Error> {
+fn decode_struct(
+    fields: &[Field],
+    r: &mut Reader<'_>,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<Value, Error> {
     if depth > MAX_DEPTH {
         return Err(Error::Value(format!(
             "typed records: nesting exceeds {MAX_DEPTH}"
@@ -427,19 +488,24 @@ fn decode_struct(fields: &[Field], r: &mut Reader<'_>, depth: usize) -> Result<V
     for f in fields {
         if f.optional {
             if (bits & (1u64 << bit)) != 0 {
-                let v = decode_spec(&f.ty, r, depth + 1)?;
+                let v = decode_spec(&f.ty, r, depth + 1, vocab)?;
                 obj.insert(f.name.clone(), v);
             }
             bit += 1;
         } else {
-            let v = decode_spec(&f.ty, r, depth + 1)?;
+            let v = decode_spec(&f.ty, r, depth + 1, vocab)?;
             obj.insert(f.name.clone(), v);
         }
     }
     Ok(Value::Object(obj))
 }
 
-fn decode_spec(spec: &Spec, r: &mut Reader<'_>, depth: usize) -> Result<Value, Error> {
+fn decode_spec(
+    spec: &Spec,
+    r: &mut Reader<'_>,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<Value, Error> {
     if depth > MAX_DEPTH {
         return Err(Error::Value(format!(
             "typed records: nesting exceeds {MAX_DEPTH}"
@@ -463,13 +529,16 @@ fn decode_spec(spec: &Spec, r: &mut Reader<'_>, depth: usize) -> Result<Value, E
                 .ok_or_else(|| Error::Value("typed records: non-finite float".into()))
         }
         Spec::Str => Ok(Value::String(r.get_str()?)),
-        Spec::Dynamic => decode_value(r),
+        Spec::Dynamic => match vocab {
+            Some(v) => decode_value_vocab(r, v),
+            None => decode_value(r),
+        },
         Spec::List(inner) => {
             let len = r.get_usize()?;
             let cap = len.min(r.remaining());
             let mut items = Vec::with_capacity(cap);
             for _ in 0..len {
-                items.push(decode_spec(inner, r, depth + 1)?);
+                items.push(decode_spec(inner, r, depth + 1, vocab)?);
             }
             Ok(Value::Array(items))
         }
@@ -478,11 +547,11 @@ fn decode_spec(spec: &Spec, r: &mut Reader<'_>, depth: usize) -> Result<Value, E
             let mut map = Map::new();
             for _ in 0..len {
                 let k = r.get_str()?;
-                let v = decode_spec(inner, r, depth + 1)?;
+                let v = decode_spec(inner, r, depth + 1, vocab)?;
                 map.insert(k, v);
             }
             Ok(Value::Object(map))
         }
-        Spec::Struct(fields) => decode_struct(fields, r, depth),
+        Spec::Struct(fields) => decode_struct(fields, r, depth, vocab),
     }
 }

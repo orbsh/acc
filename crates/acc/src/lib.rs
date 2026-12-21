@@ -19,6 +19,10 @@
 //! A framed message on the wire is one version byte (`VERSION`) followed by the encoded value.
 //! Integers are unsigned LEB128 varints (7 bits per byte, high bit = continuation) and signed
 //! integers are zigzag varints; overlong varints are refused.
+//!
+//! Vocabulary scopes (ADR-0003) live in `vocab`: a consuming site names a scope by `VocabId`
+//! and supplies its name↔id table out of band; maps in the generic value layer then carry
+//! varint key ids (tag `TAG_MAP_VOCAB`) instead of key strings.
 
 #![cfg_attr(
     test,
@@ -36,10 +40,13 @@ use std::collections::HashMap;
 use std::fmt;
 
 mod typed;
+mod vocab;
 pub use typed::{Field, MAX_DEPTH, Spec, TypedRecords};
+pub use vocab::{Vocab, VocabId, Vocabs};
 
 /// Wire format version: the first byte of every framed message (frames and uplink outflows).
-pub const VERSION: u8 = 4;
+/// v5 adds the vocabulary-keyed map tag (`TAG_MAP_VOCAB`).
+pub const VERSION: u8 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -471,6 +478,8 @@ const TAG_STR: u8 = 6;
 const TAG_BYTES: u8 = 7;
 const TAG_ARRAY: u8 = 8;
 const TAG_MAP: u8 = 9;
+/// A map whose keys are vocabulary ids (ADR-0003): count, then `[key id varint][value]*`.
+const TAG_MAP_VOCAB: u8 = 10;
 
 fn encode_value(v: &Value, w: &mut Writer) -> Result<(), Error> {
     match v {
@@ -556,6 +565,119 @@ fn decode_value(r: &mut Reader<'_>) -> Result<Value, Error> {
                 map.insert(k, v);
             }
             let _ = cap;
+            Ok(Value::Object(map))
+        }
+        TAG_MAP_VOCAB => Err(Error::Value(
+            "map keys are vocabulary ids; decode with a vocabulary scope".into(),
+        )),
+        other => Err(Error::Tag(other, "value")),
+    }
+}
+
+/// Encode a generic value with every map key written as a vocabulary id (interned on the way).
+fn encode_value_vocab(value: &Value, vocab: &mut Vocab, w: &mut Writer) -> Result<(), Error> {
+    match value {
+        Value::Null => w.put_u8(TAG_NULL),
+        Value::Bool(false) => w.put_u8(TAG_FALSE),
+        Value::Bool(true) => w.put_u8(TAG_TRUE),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                w.put_u8(TAG_INT);
+                w.put_zigzag(i);
+            } else if let Some(u) = n.as_u64() {
+                w.put_u8(TAG_UINT);
+                w.put_varint(u);
+            } else if let Some(f) = n.as_f64() {
+                w.put_u8(TAG_FLOAT);
+                w.put_f64(f);
+            } else {
+                return Err(Error::Value(format!("unrepresentable number {n}")));
+            }
+        }
+        Value::String(s) => {
+            w.put_u8(TAG_STR);
+            w.put_str(s);
+        }
+        Value::Array(items) => {
+            w.put_u8(TAG_ARRAY);
+            w.put_usize(items.len());
+            for item in items {
+                encode_value_vocab(item, vocab, w)?;
+            }
+        }
+        Value::Object(map) => {
+            w.put_u8(TAG_MAP_VOCAB);
+            w.put_usize(map.len());
+            for (k, val) in map {
+                let id = vocab.intern(k);
+                w.put_varint(id);
+                encode_value_vocab(val, vocab, w)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Decode a generic value under one vocabulary scope. Inline-name maps (`TAG_MAP`) stay legal
+/// inside the same value and their nested values still decode under `vocab`.
+fn decode_value_vocab(r: &mut Reader<'_>, vocab: &Vocab) -> Result<Value, Error> {
+    let tag = r.get_u8()?;
+    match tag {
+        TAG_NULL => Ok(Value::Null),
+        TAG_FALSE => Ok(Value::Bool(false)),
+        TAG_TRUE => Ok(Value::Bool(true)),
+        TAG_INT => Ok(Value::Number(Number::from(r.get_zigzag()?))),
+        TAG_UINT => Ok(Value::Number(Number::from(r.get_varint()?))),
+        TAG_FLOAT => {
+            let f = r.get_f64()?;
+            Number::from_f64(f)
+                .map(Value::Number)
+                .ok_or_else(|| Error::Value("non-finite float in json value".into()))
+        }
+        TAG_STR => Ok(Value::String(r.get_str()?)),
+        TAG_BYTES => {
+            let len = r.get_usize()?;
+            let _ = r.get_slice(len)?;
+            Err(Error::Tag(
+                tag,
+                "bytes are reserved and not emitted by json values",
+            ))
+        }
+        TAG_ARRAY => {
+            let len = r.get_usize()?;
+            let mut items = Vec::with_capacity(len.min(r.remaining()));
+            for _ in 0..len {
+                items.push(decode_value_vocab(r, vocab)?);
+            }
+            Ok(Value::Array(items))
+        }
+        TAG_MAP => {
+            let len = r.get_usize()?;
+            let mut map = Map::new();
+            for _ in 0..len {
+                let k = r.get_str()?;
+                let v = decode_value_vocab(r, vocab)?;
+                map.insert(k, v);
+            }
+            Ok(Value::Object(map))
+        }
+        TAG_MAP_VOCAB => {
+            let len = r.get_usize()?;
+            let mut map = Map::new();
+            for _ in 0..len {
+                let id = r.get_varint()?;
+                let name = vocab.name(id).ok_or_else(|| {
+                    Error::Value(format!("vocabulary {}: unknown key id {id}", vocab.id()))
+                })?;
+                let v = decode_value_vocab(r, vocab)?;
+                if map.contains_key(name) {
+                    return Err(Error::Value(format!(
+                        "vocabulary {}: duplicate key id {id}",
+                        vocab.id()
+                    )));
+                }
+                map.insert(name.to_string(), v);
+            }
             Ok(Value::Object(map))
         }
         other => Err(Error::Tag(other, "value")),
@@ -711,6 +833,34 @@ pub fn encode_value_bytes(value: &Value) -> Result<Vec<u8>, Error> {
 pub fn decode_value_bytes(bytes: &[u8]) -> Result<Value, Error> {
     let mut r = Reader::new(bytes);
     let v = decode_value(&mut r)?;
+    r.finish()?;
+    Ok(v)
+}
+
+/// Encode an unframed generic value under a vocabulary scope: every map's keys become varint
+/// ids interned in the scope's table (`Vocabs` holds the tables out of band). The consumer
+/// declares the scope by `id`.
+pub fn encode_value_bytes_with_vocab(
+    value: &Value,
+    vocabs: &mut Vocabs,
+    id: VocabId,
+) -> Result<Vec<u8>, Error> {
+    let vocab = vocabs.get_mut(id).ok_or_else(|| vocab::scope_error(id))?;
+    let mut w = Writer::new();
+    encode_value_vocab(value, vocab, &mut w)?;
+    Ok(w.into_vec())
+}
+
+/// Decode an unframed generic value under the vocabulary scope `id`; unresolved key ids and an
+/// unknown scope id are errors.
+pub fn decode_value_bytes_with_vocab(
+    bytes: &[u8],
+    vocabs: &Vocabs,
+    id: VocabId,
+) -> Result<Value, Error> {
+    let vocab = vocabs.get(id).ok_or_else(|| vocab::scope_error(id))?;
+    let mut r = Reader::new(bytes);
+    let v = decode_value_vocab(&mut r, vocab)?;
     r.finish()?;
     Ok(v)
 }

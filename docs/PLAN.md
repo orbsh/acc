@@ -19,10 +19,10 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 
 ## Phase 2 — vocabulary interface (ADR-0003)
 
-- [ ] Vocabulary interface: name↔id resolver at encode/decode; static and append-only dynamic table helpers; encode may allocate, decode only resolves.
-- [ ] Wire forms: id-keyed dynamic map tag and a vocabulary form of the schema descriptor's field names; `VERSION` decision recorded.
-- [ ] Unresolved-id policy in the table (default decode error); tests for both byte layouts and id stability.
-- [ ] Guidance for callers that cache encoded bytes (snapshot/version with the table; static vocabulary for long-lived caches).
+- [x] Scoped vocabularies: `VocabId` (scope), `Vocab` (static `from_names` with ids at position + 1; append-only `new` + `intern`; ids start at 1, 0 invalid, never reused), `Vocabs` out-of-band registry.
+- [x] Consumer declares the scope id at the encode/decode site: `encode_value_bytes_with_vocab` / `decode_value_bytes_with_vocab`, `TypedRecords::encode_with_vocab` / `decode_with_vocab`; id-keyed maps use tag 10 (`TAG_MAP_VOCAB`); `VERSION` 4 → 5.
+- [x] Vocabulary is for maps only; structs and `Spec` keep field names in their schema header (no vocab schema form). Refusal paths: unknown scope, unknown key id, duplicate key id, scope-less decode of tag 10.
+- [x] Tests lock inline and id byte layouts, scope separation, id stability, nested maps, typed-record dynamic cells, and caller guidance for cached bytes is recorded in ADR-0003.
 
 ## Phase 3 — schema interchange
 

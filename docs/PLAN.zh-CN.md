@@ -19,10 +19,10 @@
 
 ## Phase 2 —— 词表接口（ADR-0003）
 
-- [ ] 词表接口：编码/解码时的名字↔id 解析器；静态表和只追加动态表的辅助实现；编码可以分配，解码只解析。
-- [ ] 线形态：id 键动态 map 的 tag，以及 schema 描述符字段名的词表形态；`VERSION` 决定落定。
-- [ ] 未解析 id 的策略放在表侧（默认解码报错）；锁住两种字节布局和 id 稳定性。
-- [ ] 给缓存编码字节的调用方的指引（表快照/版本随缓存；长期缓存用静态表）。
+- [x] 带作用域的词表：`VocabId`（作用域）、`Vocab`（静态 `from_names` 的 id 为位置 + 1；只追加的 `new` + `intern`；id 从 1 开始，0 非法，永不复用）、`Vocabs` 带外注册表。
+- [x] 消费处声明作用域 id：`encode_value_bytes_with_vocab` / `decode_value_bytes_with_vocab`，`TypedRecords::encode_with_vocab` / `decode_with_vocab`；id 键 map 用 tag 10（`TAG_MAP_VOCAB`）；`VERSION` 4 → 5。
+- [x] 词表只用于 map；struct 和 `Spec` 的字段名留在 schema 头里（没有词表化 schema 形态）。拒绝路径：未知作用域、未知键 id、重复键 id、无词表解 tag 10。
+- [x] 测试锁住内联和 id 两种字节布局、作用域隔离、id 稳定性、嵌套 map、类型化记录的动态格子；缓存字节的调用方指引记录在 ADR-0003。
 
 ## Phase 3 —— schema 互换
 
