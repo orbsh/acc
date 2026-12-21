@@ -10,3 +10,4 @@
 - [0006 — The schema is a first-class tagged value with its own encoding](0006-schema-is-a-tagged-compact-value.md)
 - [0007 — Schema references travel through a caller-owned schema vocabulary](0007-schema-references-use-a-schema-vocabulary.md)
 - [0008 — Transparent bytes, ordered maps, and caller-supplied schema rows](0008-transparent-bytes-ordered-maps-and-schema-rows.md)
+- [0009 — Random field access lives in the core crate](0009-random-field-access-stays-in-core.md)

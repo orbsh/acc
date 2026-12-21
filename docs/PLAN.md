@@ -57,6 +57,7 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 - [x] `serde_json` `preserve_order`; map encode/decode preserves insertion order.
 - [x] Native `acc::Value` (`encode_value_with_spec`/`decode_value_with_spec`, no JSON/base64 in the normal path; distinct Int/Uint; raw Bytes cells); JSON/base64 forms are the interchange boundary.
 - [x] `encode_with_spec` / `decode_with_spec` (schema supplied out of band, optional map-key vocab scope), exported from the crate root.
+- [x] Random field access (ADR-0009): `crates/acc/src/access.rs` — `FieldSpan`, `field_span`, `decode_field`, `replace_field`, `remove_field`, `write_field_in_place`; top-level `Spec::Struct` fields only, no new crate/dependencies; tests `random_access.rs` (5 pass).
 - [ ] downstream cutover (fluxen/reflux goldens and version byte).
 
 ## Landed outside the phases

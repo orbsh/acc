@@ -40,12 +40,16 @@ use serde_json::{Map, Number, Value as JsonValue};
 use std::collections::HashMap;
 use std::fmt;
 
+mod access;
 mod json_schema;
 mod value;
 mod schema_vocab;
 mod typed;
 mod vocab;
 pub use schema_vocab::{SchemaVocab, SchemaVocabs};
+pub use access::{
+    FieldSpan, decode_field, field_span, remove_field, replace_field, write_field_in_place,
+};
 pub use value::Value;
 pub use typed::{
     Field, MAX_DEPTH, Spec, TypedRecords, decode_value_with_spec, decode_with_spec,

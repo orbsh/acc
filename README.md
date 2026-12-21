@@ -37,7 +37,7 @@ These are the properties the format is built around; the first is the one the re
 
 ## Layout
 
-- `crates/acc` — the codec: framing, declared-value traits (`Encode`, `Decode`, `Fields`, `Schema`), the generic value layer, `Records`, typed records, vocabularies and the JSON Schema interchange.
+- `crates/acc` — the codec: framing, declared-value traits (`Encode`, `Decode`, `Fields`, `Schema`), the generic value layer, `Records`, typed records, vocabularies, random top-level field access (`access.rs`) and the JSON Schema interchange.
 - `crates/acc-wasm` — the generic wasm decoder for the self-describing layers (generic values and `TypedRecords`), with a JS loader, a Node test and the committed `acc_wasm.wasm`.
 - `crates/acc_derive` — the `AccWire` derive generating `Encode`, `Decode`, `Fields` and `Schema` for Rust types.
 

@@ -37,7 +37,7 @@ schema 不是外部 IDL，也不是第二种线格式：它是带 tag 0（`TAG_S
 
 ## 布局
 
-- `crates/acc`：编解码器本体：帧、声明值 trait（`Encode`、`Decode`、`Fields`、`Schema`）、通用值层、`Records`、typed records、词表和 JSON Schema 互换。
+- `crates/acc`：编解码器本体：帧、声明值 trait（`Encode`、`Decode`、`Fields`、`Schema`）、通用值层、`Records`、typed records、词表、随机顶层字段访问（`access.rs`）和 JSON Schema 互换。
 - `crates/acc-wasm`：面向自描述层（通用值 + `TypedRecords`）的通用 wasm 解码器，带 JS 加载器、Node 测试和入库的 `acc_wasm.wasm`。
 - `crates/acc_derive`：`AccWire` 派生，为 Rust 类型生成 `Encode`、`Decode`、`Fields` 和 `Schema`。
 
