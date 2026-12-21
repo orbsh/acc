@@ -46,7 +46,7 @@ These are the properties the format is built around; the first is the one the re
 - fluxen — the renderer's wire protocol and action vocabulary.
 - reflux — Python bindings and the Rust SDK over the same codec.
 - DevTools — fluxen's Chrome extension decodes fluxen's vocabulary with its own typed wasm; acc ships the generic decoder for self-describing layers (ADR-0005).
-- okm — evaluates the value layer and typed rows as a payload encoding (okm's own keys stay in okm's order-preserving key encoding).
+- okm — uses the value layer and typed rows as its payload encoding (okm's own keys stay in okm's order-preserving key encoding; the v2 merged document is decided, see okm ADR-0093).
 
 ## History
 

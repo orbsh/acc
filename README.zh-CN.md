@@ -46,7 +46,7 @@ schema 不是外部 IDL，也不是第二种线格式：它是带 tag 0（`TAG_S
 - fluxen：渲染器的线协议和动作词表。
 - reflux：同一编解码器的 Python 绑定和 Rust SDK。
 - DevTools：fluxen 的 Chrome 扩展用自己那份类型化 wasm 解 fluxen 词表；acc 提供自描述层的通用解码器（ADR-0005）。
-- okm：评估把通用值层和类型化行作为负载编码（okm 自己的键仍用 okm 的有序键编码）。
+- okm：使用通用值层和类型化行作为负载编码（okm 自己的键仍用 okm 的有序键编码；v2 合并文档已确定，见 okm ADR-0093）。
 
 ## 历史
 
