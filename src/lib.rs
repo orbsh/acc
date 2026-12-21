@@ -9,7 +9,9 @@
 //!   hand for `content`'s action list.
 //! * **The generic value layer** — an arbitrary `serde_json::Value` (dynamic attribute bags,
 //!   payloads, patch values, chart specs): one type byte, then payload. This is the layer the
-//!   JS modules decode in place of the retired CBOR.
+//!   JS modules decode in place of the retired CBOR. A list of same-shaped records (`Records`)
+//!   is the one place the generic layer is not written row by row: the field names go once, then
+//!   one value list per row — the names are the shape, not the data.
 //!
 //! A framed message on the wire is one version byte (`VERSION`) followed by the encoded value.
 //! Integers are unsigned LEB128 varints (7 bits per byte, high bit = continuation) and signed
@@ -31,7 +33,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 /// Wire format version: the first byte of every framed message (frames and uplink outflows).
-pub const VERSION: u8 = 3;
+pub const VERSION: u8 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -590,6 +592,53 @@ impl Decode for Map<String, Value> {
     }
 }
 
+/// A list of same-shaped records (a struct array): the field names are written once, then one
+/// value list per row in that field order. A row writes neither names nor its own width — the
+/// header's `keys` give it, and its values stay generic values (each with its own tag).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Records {
+    pub keys: Vec<String>,
+    pub rows: Vec<Vec<Value>>,
+}
+
+impl Encode for Records {
+    fn encode(&self, w: &mut Writer) -> Result<(), Error> {
+        self.keys.encode(w)?;
+        w.put_usize(self.rows.len());
+        for row in &self.rows {
+            if row.len() != self.keys.len() {
+                return Err(Error::Value(format!(
+                    "records: a row has {} cells, the header names {} fields",
+                    row.len(),
+                    self.keys.len()
+                )));
+            }
+            for cell in row {
+                encode_value(cell, w)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Decode for Records {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
+        let keys = Vec::<String>::decode(r)?;
+        let rows = r.get_usize()?;
+        // Bound the pre-allocation by the remaining bytes: each cell takes at least one byte.
+        let cap = rows.min(r.remaining());
+        let mut out = Vec::with_capacity(cap);
+        for _ in 0..rows {
+            let mut row = Vec::with_capacity(keys.len());
+            for _ in 0..keys.len() {
+                row.push(decode_value(r)?);
+            }
+            out.push(row);
+        }
+        Ok(Records { keys, rows: out })
+    }
+}
+
 impl Encode for HashMap<String, String> {
     fn encode(&self, w: &mut Writer) -> Result<(), Error> {
         // Sorted by key: the same map always writes the same bytes.
@@ -862,6 +911,42 @@ mod tests {
             assert_eq!(r.get_zigzag().unwrap(), v);
             r.finish().unwrap();
         }
+    }
+
+    #[test]
+    fn records_write_the_field_names_once_and_rows_as_value_lists() {
+        let rec = Records {
+            keys: vec!["slot".into(), "price".into()],
+            rows: vec![
+                vec![Value::from("a"), Value::from("1")],
+                vec![Value::from("b"), Value::from("2")],
+            ],
+        };
+        let mut w = Writer::new();
+        rec.encode(&mut w).unwrap();
+        let bytes = w.into_vec();
+        assert_eq!(
+            bytes.windows(4).filter(|x| *x == b"slot").count(),
+            1,
+            "the field name appears once in the header, not per row"
+        );
+        let mut r = Reader::new(&bytes);
+        assert_eq!(Records::decode(&mut r).unwrap(), rec);
+        r.finish().unwrap();
+        // A row whose width disagrees with the header is refused on encode.
+        let bad = Records {
+            keys: vec!["a".into(), "b".into()],
+            rows: vec![vec![Value::from(1)]],
+        };
+        let mut w = Writer::new();
+        assert!(bad.encode(&mut w).is_err());
+        // Empty records: no keys, no rows.
+        let mut w = Writer::new();
+        Records::default().encode(&mut w).unwrap();
+        let bytes = w.into_vec();
+        let mut r = Reader::new(&bytes);
+        assert_eq!(Records::decode(&mut r).unwrap(), Records::default());
+        r.finish().unwrap();
     }
 
     #[test]
