@@ -64,6 +64,14 @@
 - [x] ZigZag 在新无符号编码之上保持不变；拒绝截断输入和非最小宽度。
 - [x] `VERSION` 8 → 9；`crates/acc/src/lib.rs` 增加宽度边界（`0`、`127`、`128`、`1000`、`16383`、`16384`、`u64::MAX`）的 golden/往返测试和非最小拒绝测试；acc-wasm 重建并更新 Node golden；修订 `v0.7.0`。
 
+## Phase 9 —— 逐条目的 map 键形态：词表 id 或内联字符串（ADR-0012）
+
+- [ ] 一个 map tag（`TAG_MAP = 10`）：`count` + 条目；每个键是一个 varint，`0` 引出内联字符串（`len` + UTF-8），`n ≥ 1` 是词表 id；`TAG_MAP_VOCAB`（11）退役；`VERSION` 9 → 10。
+- [ ] 编码是只读解析器：编码路径收 `&Vocab`；编解码器从不 intern；`Vocab::intern` 仍归调用方；`decode_value` 接受只含内联键的 map，无作用域时拒收 id 键；重复键按解析后的名字跨两种形态检查。
+- [ ] 测试：混合 map、嵌套 map 共作用域、无作用域的内联 map、无作用域的 id 键拒收、跨形态重复、旧 tag 11 拒收、`TypedRecords` / `encode_with_spec` 的动态格。
+- [ ] 下游切换：fluxen/reflux 依赖钉与 golden、acc-wasm 重建并更新 Node golden、okm v2 依赖钉（okm 适配器不再 intern 冷键/溢出键——它的 `u16` 字典到上限时退回内联字符串而不是 `VocabularyExhausted`）。
+- [ ] 同步文档：ADR-0003 状态与决策 4–5、ADR-0006/0008/0010 的提及、README 层次与想法 6、`docs/internals/value-codec.md`。
+
 ## 阶段之外已落地
 
 - [x] `crates/acc-wasm` —— 通用 wasm 解码器（通用值、类型化记录批）、JS 加载器、Node 测试、入库的 wasm（ADR-0005）；acc-wasm 是独立 crate，用 `--target wasm32-unknown-unknown` 构建。

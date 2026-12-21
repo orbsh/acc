@@ -68,6 +68,14 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 - [x] Keep ZigZag unchanged on top of the new unsigned encoding; reject truncated input and non-minimal widths.
 - [x] `VERSION` 8 → 9; golden/roundtrip tests for width boundaries (`0`, `127`, `128`, `1000`, `16383`, `16384`, `u64::MAX`) and non-minimal rejection in `crates/acc/src/lib.rs`; acc-wasm rebuilt and Node golden updated; rev `v0.7.0`.
 
+## Phase 9 — per-entry map key form: vocabulary id or inline string (ADR-0012)
+
+- [ ] One map tag (`TAG_MAP = 10`): `count` + entries; each key is a varint where `0` introduces an inline string (`len` + UTF-8) and `n ≥ 1` is a vocabulary id; `TAG_MAP_VOCAB` (11) retired; `VERSION` 9 → 10.
+- [ ] Encoding is a read-only resolver: encode paths take `&Vocab`; the codec never interns; `Vocab::intern` stays caller-side; `decode_value` accepts maps with only inline keys and refuses id keys without a scope; duplicate keys are checked by resolved name across both forms.
+- [ ] Tests: mixed map, nested maps sharing the scope, scope-less inline map, id key without a scope refused, cross-form duplicate, old tag 11 refused, `TypedRecords` / `encode_with_spec` dynamic cells.
+- [ ] Downstream cutover: fluxen/reflux pins and goldens, acc-wasm rebuilt and Node golden updated, okm v2 pin updated (okm's adapter stops interning cold/overflow names — its `u16` dictionary cap falls back to inline strings instead of `VocabularyExhausted`).
+- [ ] Docs synced: ADR-0003 status and decisions 4–5, ADR-0006/0008/0010 mentions, README layers and idea 6, `docs/internals/value-codec.md`.
+
 ## Landed outside the phases
 
 - [x] `crates/acc-wasm` — generic wasm decoder (generic values, typed record batches), JS loader, Node test, committed wasm (ADR-0005); acc-wasm is its own standalone crate built with `--target wasm32-unknown-unknown`.
