@@ -81,7 +81,7 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 
 - [ ] Head byte `length << 4 | type` on every generic value (payload 0..14 inline, 15 = escape varint); payload bounded and required consumed exactly; type numbers unchanged, 0 reserved for the schema value, 11..15 free.
 - [ ] `str`/`bytes` drop their inner length varint; `array`/`map` drop their count varint (the payload length delimits them); map entries use ADR-0012's key grammar.
-- [ ] Skip by head: `access.rs` `skip_any` jumps whole values and nested subtrees; container encode buffers children and writes head (+ escape varint) + payload.
+- [ ] Skip by head: `access.rs` `skip_any` jumps whole values and nested subtrees; container encode sizes the payload first (a sizing pass over the value tree) so heads are written before payloads with no scratch copies.
 - [ ] Tests: inline/escape boundary 14/15, content-vs-length mismatch refused, nested subtree skip by head, strings with no inner length, containers with no count, unknown nibble skipped by the accessor and refused by decode.
 - [ ] Same `VERSION` 10 cutover and doc sync as Phase 9 (generic value tag table becomes the head byte, generic value layouts and worked examples).
 
