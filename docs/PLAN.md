@@ -58,6 +58,8 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 - [x] Native `acc::Value` (`encode_value_with_spec`/`decode_value_with_spec`, no JSON/base64 in the normal path; distinct Int/Uint; raw Bytes cells); JSON/base64 forms are the interchange boundary.
 - [x] `encode_with_spec` / `decode_with_spec` (schema supplied out of band, optional map-key vocab scope), exported from the crate root.
 - [x] Random field access (ADR-0009): `crates/acc/src/access.rs` — `FieldSpan`, `field_span`, `decode_field`, `replace_field`, `remove_field`, `write_field_in_place`; top-level `Spec::Struct` fields only, no new crate/dependencies; tests `random_access.rs` (5 pass).
+- [x] Dynamic values as fields and roots (ADR-0010): `Spec::Dynamic` is a regular node — optional struct field (`__okm_dynamic__`) or root (`Spec::Dynamic` document, first byte `TAG_MAP_VOCAB`), vocab scope at every dynamic map, okm `Variant` widening aligned; no wire change.
+- [x] Rev `v0.6.1`: native value codec, random field access and dynamic-root clarifications.
 - [ ] downstream cutover (fluxen/reflux goldens and version byte).
 
 ## Landed outside the phases

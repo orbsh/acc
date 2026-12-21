@@ -11,3 +11,4 @@
 - [0007 — schema 引用通过调用方拥有的 schema 词表传输](0007-schema-references-use-a-schema-vocabulary.zh-CN.md)
 - [0008 — 透明 Bytes、保序 Map 与调用方提供的 schema 行](0008-transparent-bytes-ordered-maps-and-schema-rows.zh-CN.md)
 - [0009 — 随机字段读写留在核心 crate](0009-random-field-access-stays-in-core.zh-CN.md)
+- [0010 — 动态值既可以做字段也可以做根](0010-dynamic-values-as-fields-and-roots.zh-CN.md)
