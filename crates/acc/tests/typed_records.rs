@@ -169,7 +169,10 @@ fn typed_rows_drop_the_per_cell_type_tags() {
         untyped_bytes.len()
     );
     // Two string cells per row: the untyped form pays one tag byte per cell that the typed
-    // form does not; the typed schema header costs less than those 174 bytes.
+    // form does not; after the compact schema header (16 B vs 12 B of keys) the typed form is
+    // 2 346 B against 2 516 B.
+    assert_eq!(untyped_bytes.len(), 2516);
+    assert_eq!(typed_bytes.len(), 2346);
     assert!(
         untyped_bytes.len() - typed_bytes.len() > 87,
         "typed {} vs untyped {}",

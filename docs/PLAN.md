@@ -34,7 +34,7 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 
 - [x] fluxen (`8c8cdda`) and reflux (`0b48fc8`) switch from the in-tree copy to a git dependency on acc (v0.3.0, wire VERSION 5); fluxen's devtools decoder and reflux's PyO3 binding pin `acc` from its repository too.
 - [x] DevTools wasm decoder depends on acc from this repository (fluxen's `acc_decoder.wasm` rebuilt at 141 500 B with acc v0.3.0); fluxen's extension stays fluxen's (ADR-0005).
-- [x] fluxen evaluated typed records for the stamp parameter rows: stays `Records` (on the 87-row two-string batch `TypedRecords` is 2 388 B vs 2 516 B — ~5%, types would have to be inferred from values, and the change is not byte-compatible with `Records`; fluxen ADR 0037).
+- [x] fluxen evaluated typed records for the stamp parameter rows: stays `Records`. The v4 generic-schema batch was 2 388 B vs 2 516 B (~5%); with the v6 compact schema it is 2 346 B vs 2 516 B (170 B, ~6.8%). Still `Records`: template parameters declare names without types, mixed-type columns would degrade to `dyn` and pay tags plus schema overhead, and the change is not byte-compatible with `Records` (fluxen ADR 0037).
 - [ ] okm evaluates acc's value layer / typed rows as a payload encoding; decision owned by okm.
 
 ## Phase 5 — schema as a first-class tagged value (ADR-0006)
