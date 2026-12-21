@@ -72,7 +72,7 @@ pub enum Spec {
     Bool,
     /// Signed integer: zigzag varint.
     Int,
-    /// Unsigned integer: LEB128 varint.
+    /// Unsigned integer: prefix-monotonic varint. (ADR-0011)
     Uint,
     /// f64 little-endian.
     Float,

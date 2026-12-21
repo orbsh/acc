@@ -15,7 +15,7 @@ const VALUE = hex("0a0101610402");
 
 // Framed TypedRecords: schema struct {slot: str, price: uint}, rows a/1 and b/2.
 const TYPED = hex(
-  "0800090204736c6f74050570726963650302016101016202",
+  "0900090204736c6f74050570726963650302016101016202",
 );
 
 {

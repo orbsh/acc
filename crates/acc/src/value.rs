@@ -15,7 +15,7 @@ pub enum Value {
     Bool(bool),
     /// Signed integer: zigzag varint.
     Int(i64),
-    /// Unsigned integer: LEB128 varint.
+    /// Unsigned integer: prefix-monotonic varint (ADR-0011).
     Uint(u64),
     /// f64 little-endian.
     Float(f64),

@@ -18,8 +18,9 @@
 //!   map. Rows carry no per-cell type tag and optional fields ride a presence bitmap (ADR-0002).
 //!
 //! A framed message on the wire is one version byte (`VERSION`) followed by the encoded value.
-//! Integers are unsigned LEB128 varints (7 bits per byte, high bit = continuation) and signed
-//! integers are zigzag varints; overlong varints are refused.
+//! Unsigned integers use one prefix-monotonic varint (the first byte's leading 1-bits give the
+//! width, the payload is big-endian; byte order equals value order); signed integers are zigzag
+//! varints over the same layout; non-minimal widths are refused.
 //!
 //! Vocabulary scopes (ADR-0003) live in `vocab`: a consuming site names a scope by `VocabId`
 //! and supplies its name↔id table out of band; maps in the generic value layer then carry
@@ -58,8 +59,8 @@ pub use typed::{
 pub use vocab::{Vocab, VocabId, Vocabs};
 
 /// Wire format version: the first byte of every framed message (frames and uplink outflows).
-/// v7 adds schema references (schema kind 10) resolved through a caller-owned [`SchemaVocab`].
-pub const VERSION: u8 = 8;
+/// v9 switches the unsigned varint to okm's prefix-monotonic layout (ADR-0011).
+pub const VERSION: u8 = 9;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -89,6 +90,31 @@ pub enum Error {
 // Writer / Reader
 // ---------------------------------------------------------------------------------------------
 
+/// Prefix byte for width `w` (1..=8): `w-1` leading ones then a zero terminator; width 9 is 0xFF.
+fn varint_prefix(w: usize) -> u8 {
+    if w >= 9 {
+        0xff
+    } else {
+        ((!(0xffffu16 >> (w - 1))) >> 8) as u8
+    }
+}
+
+/// Narrowest width (1..=9) whose payload holds `v`: width 1 carries 7 bits, then each extra
+/// byte adds 7 payload bits up to width 8 (56 bits); width 9 carries the full 64-bit value.
+fn varint_width(v: u64) -> usize {
+    if v >= 1u64 << 56 {
+        return 9;
+    }
+    let mut w = 1usize;
+    loop {
+        let payload_bits = (w - 1) * 8 + (8 - w);
+        if v < 1u64 << payload_bits {
+            return w;
+        }
+        w += 1;
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Writer {
     buf: Vec<u8>,
@@ -115,17 +141,22 @@ impl Writer {
         self.buf.extend_from_slice(bytes);
     }
 
-    /// Unsigned LEB128: 7 bits per byte, high bit means another byte follows.
-    pub fn put_varint(&mut self, mut v: u64) {
-        loop {
-            let byte = (v & 0x7f) as u8;
-            v >>= 7;
-            if v == 0 {
-                self.buf.push(byte);
-                break;
-            }
-            self.buf.push(byte | 0x80);
+    /// Prefix-monotonic unsigned varint (ADR-0011): width `w` in 1..=9 has `w-1` leading ones
+    /// followed by a zero terminator in its first byte; `w = 9` is `0xFF` plus the full 8-byte
+    /// big-endian `u64`. Payload bits are big-endian within the width, so byte order equals
+    /// value order.
+    pub fn put_varint(&mut self, v: u64) {
+        let w = varint_width(v);
+        if w == 9 {
+            self.buf.push(0xff);
+            self.buf.extend_from_slice(&v.to_be_bytes());
+            return;
         }
+        self.buf
+            .push(varint_prefix(w) | ((v >> ((w - 1) * 8)) as u8 & (0xff >> w)));
+        let low = v & ((1u64 << ((w - 1) * 8)) - 1);
+        let lb = low.to_be_bytes();
+        self.buf.extend_from_slice(&lb[8 - (w - 1)..]);
     }
 
     pub fn put_usize(&mut self, v: usize) {
@@ -181,28 +212,27 @@ impl<'a> Reader<'a> {
     }
 
     pub fn get_varint(&mut self) -> Result<u64, Error> {
-        let mut value: u64 = 0;
-        let mut shift: u32 = 0;
-        let mut bytes = 0usize;
-        loop {
-            let b = self.get_u8()?;
-            bytes += 1;
-            if shift >= 64 || (shift == 63 && (b & 0x7f) > 1) {
-                return Err(Error::VarintOverflow);
+        let first = self.get_u8()?;
+        let w = first.leading_ones() as usize + 1;
+        let value = if w == 9 {
+            let bytes = self.get_slice(8)?;
+            let arr: [u8; 8] = bytes.try_into().map_err(|_| Error::Eof)?;
+            u64::from_be_bytes(arr)
+        } else {
+            let bytes = self.get_slice(w - 1)?;
+            let payload_bits = (w - 1) * 8 + (8 - w);
+            let hi = (first & (0xffu8 >> w)) as u64;
+            let mut low: u64 = 0;
+            for &b in bytes {
+                low = (low << 8) | b as u64;
             }
-            value |= ((b & 0x7f) as u64) << shift;
-            if b & 0x80 == 0 {
-                // Minimal encoding: a multi-byte varint may not end in a zero group.
-                if bytes > 1 && b == 0 {
-                    return Err(Error::OverlongVarint);
-                }
-                return Ok(value);
-            }
-            shift += 7;
-            if bytes >= 10 {
-                return Err(Error::VarintOverflow);
-            }
+            (hi << (payload_bits - (8 - w))) | low
+        };
+        // Minimal encoding: the width must be the narrowest one that holds the value.
+        if varint_width(value) != w {
+            return Err(Error::OverlongVarint);
         }
+        Ok(value)
     }
 
     pub fn get_usize(&mut self) -> Result<usize, Error> {
@@ -1118,19 +1148,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn varint_roundtrip_and_boundaries() {
+    fn varint_roundtrip_and_width_boundaries() {
         for v in [
             0u64,
             1,
-            23,
-            24,
             127,
             128,
             255,
             256,
-            16383,
-            16384,
+            16_383,
+            16_384,
+            2_097_151,
+            2_097_152,
             u32::MAX as u64,
+            u32::MAX as u64 + 1,
+            u64::MAX - 1,
             u64::MAX,
         ] {
             let mut w = Writer::new();
@@ -1140,20 +1172,72 @@ mod tests {
             assert_eq!(r.get_varint().unwrap(), v, "value {v}");
             r.finish().unwrap();
         }
-        // 0..127 is one byte; 128 is two.
-        let mut w = Writer::new();
-        w.put_varint(127);
-        assert_eq!(w.into_vec().len(), 1);
-        let mut w = Writer::new();
-        w.put_varint(128);
-        assert_eq!(w.into_vec().len(), 2);
+        // Width boundaries: 127/128 (w1/w2), 16383/16384 (w2/w3), u64::MAX (w9).
+        for (v, width) in [
+            (0u64, 1usize),
+            (127, 1),
+            (128, 2),
+            (16_383, 2),
+            (16_384, 3),
+            (1u64 << 56, 9),
+            (u64::MAX, 9),
+        ] {
+            let mut w = Writer::new();
+            w.put_varint(v);
+            assert_eq!(w.into_vec().len(), width, "value {v}");
+        }
+    }
+
+    #[test]
+    fn varint_golden_prefix_layout() {
+        for (v, expected) in [
+            (0u64, vec![0x00]),
+            (127, vec![0x7f]),
+            (128, vec![0x80, 0x80]),
+            (1000, vec![0x83, 0xe8]),
+            (16_383, vec![0xbf, 0xff]),
+            (16_384, vec![0xc0, 0x40, 0x00]),
+            (
+                u64::MAX,
+                vec![0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+            ),
+        ] {
+            let mut w = Writer::new();
+            w.put_varint(v);
+            let bytes = w.into_vec();
+            assert_eq!(bytes, expected, "encoding {v}");
+            let mut r = Reader::new(&bytes);
+            assert_eq!(r.get_varint().unwrap(), v);
+            r.finish().unwrap();
+        }
+        // Prefix bytes increase with width, so byte order equals value order.
+        let values = [0u64, 1, 127, 128, 1000, 16_383, 16_384, u64::MAX];
+        let mut encodings: Vec<(u64, Vec<u8>)> = values
+            .iter()
+            .map(|&v| {
+                let mut w = Writer::new();
+                w.put_varint(v);
+                (v, w.into_vec())
+            })
+            .collect();
+        encodings.sort_by(|a, b| a.1.cmp(&b.1));
+        let sorted: Vec<u64> = encodings.into_iter().map(|(v, _)| v).collect();
+        assert_eq!(sorted, values);
     }
 
     #[test]
     fn overlong_varint_is_refused() {
-        // 0x80 0x00 = 0 encoded in two bytes.
+        // 0x80 0x00 = width 2 encoding 0 (below the width's lower bound 128).
         let mut r = Reader::new(&[0x80, 0x00]);
         assert_eq!(r.get_varint(), Err(Error::OverlongVarint));
+        // Width 9 prefix carrying a value below 2^56.
+        let mut r = Reader::new(&[0xff, 0, 0, 0, 0, 0, 0, 0, 0x7f]);
+        assert_eq!(r.get_varint(), Err(Error::OverlongVarint));
+        // Truncated payloads are rejected.
+        let mut r = Reader::new(&[0x80]);
+        assert_eq!(r.get_varint(), Err(Error::Eof));
+        let mut r = Reader::new(&[0xff, 0]);
+        assert_eq!(r.get_varint(), Err(Error::Eof));
     }
 
     #[test]
