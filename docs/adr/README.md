@@ -5,3 +5,4 @@
 - [0001 — The format is its own project](0001-the-format-is-its-own-project.md)
 - [0002 — A record batch carries its schema, and the schema is acc](0002-record-batches-carry-their-schema.md)
 - [0003 — Names travel through a caller-owned vocabulary](0003-names-travel-through-a-vocabulary.md)
+- [0004 — JSON Schema is an interchange for the acc schema tree](0004-json-schema-is-an-interchange.md)

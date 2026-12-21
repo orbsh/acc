@@ -24,10 +24,11 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 - [x] Vocabulary is for maps only; structs and `Spec` keep field names in their schema header (no vocab schema form). Refusal paths: unknown scope, unknown key id, duplicate key id, scope-less decode of tag 10.
 - [x] Tests lock inline and id byte layouts, scope separation, id stability, nested maps, typed-record dynamic cells, and caller guidance for cached bytes is recorded in ADR-0003.
 
-## Phase 3 — schema interchange
+## Phase 3 — schema interchange (ADR-0004)
 
-- [ ] JSON Schema export of `Spec` (struct → object + required + `x-acc-order`, list → array, map → additionalProperties, dynamic → unconstrained, scalars → JSON types).
-- [ ] JSON Schema import into `Spec` with the same conventions; nested schemas; documented mapping table and lossy spots.
+- [x] `Spec::to_json_schema` / `Spec::from_json_schema`: nested conversion of every kind (struct → object + properties + required + `additionalProperties: false` + `x-acc-order`, optional → omitted from required, `uint` → `x-acc-kind: "uint"`, list → `items`, map → `additionalProperties`, dynamic → `true`, scalars → JSON types).
+- [x] Import accepts the structural subset (including `{}`/annotation-only as dynamic, closed objects as structs, `additionalProperties` objects as maps), ignores annotations, and refuses unsupported keywords, union types, tuple items, `false`, open objects with properties, and malformed extensions instead of dropping them.
+- [x] Tests: export shape, nested round trip, extension-driven ordering/required, fallback order without `x-acc-order`, dynamic inputs, refusal list, depth cap in both directions; mapping and lossy spots recorded in ADR-0004.
 
 ## Phase 4 — consumers (tracked in their repositories)
 

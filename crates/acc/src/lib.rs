@@ -39,6 +39,7 @@ use serde_json::{Map, Number, Value};
 use std::collections::HashMap;
 use std::fmt;
 
+mod json_schema;
 mod typed;
 mod vocab;
 pub use typed::{Field, MAX_DEPTH, Spec, TypedRecords};

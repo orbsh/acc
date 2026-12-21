@@ -21,7 +21,7 @@
 3. **无 tag 的格按声明类型走。** `null` 不写字节；`bool` 一字节；`int`/`uint` varint；`float` 八字节；`str` 长度前缀加字节；列表和 map 写个数再加元素，map 按自身顺序；struct 先写 presence 位图（只覆盖可选字段，LSB 在前，`ceil(可选字段数 / 8)` 字节——与声明值相同的位图规则），再按声明顺序写必填字段和存在的可选字段。Rust 值货币里 struct 值在每一层都是按字段名为键的 JSON 对象（顶层行和嵌套 struct 都一样）。
 4. **缺席是键缺席。** 可选字段存在当且仅当对象带这个键；缺少键即缺席（对应位为 0，不写字节），解码时把缺席的键从对象里省去。键存在且值为 JSON `null` 是一个值：字段 spec 为 `null` 或 `dynamic` 时可编码，且与缺席可区分；其他类型报编码错误。必填字段的键必须存在；未知键拒收。
 5. **无类型的 `Records` 保留。** 每行形状可能变化、或使用方不知道字段的记录批继续用 `Records`（名字一次 + 带 tag 的格）。类型化批用于形状重复的情况；两者不互相替代。
-6. **JSON Schema 是交换格式，不是定义。** 双向转换（含嵌套）把 `struct` 映到带 `required` 的 object，把 `optional` 映到从 `required` 省略，`list` 映到 array，`map` 映到 `additionalProperties`，`dynamic` 映到不受约束的 schema，标量类型映到对应 JSON 类型。JSON Schema 的 object 不承载字段顺序，所以转换把声明顺序放在扩展关键字 `x-acc-order` 里，而不是假装文档顺序有语义。具体关键字随转换器一起定（PLAN Phase 3）。
+6. **JSON Schema 是交换格式，不是定义。** 双向转换（含嵌套）把 `struct` 映到带 `required` 的 object，把 `optional` 映到从 `required` 省略，`list` 映到 array，`map` 映到 `additionalProperties`，`dynamic` 映到不受约束的 schema，标量类型映到对应 JSON 类型。`x-acc-order` 承载声明顺序（JSON Schema 的 object 不承载顺序），`x-acc-kind: "uint"` 承载无符号整数类型；转换器、映射表和拒绝的构造见 ADR-0004。
 7. **类型化记录不升 wire 版本。** 所有已有编码不变：声明值、通用值层和 `Records` 产出的字节与 v4 相同；`TypedRecords` 是新的复合类型，头自身自描述，期待别的类型的解码器会在头部失败。类型化记录落地时 `VERSION` 是 4；是 ADR-0003 的词表 map tag 把格式升到 `VERSION` 5。
 
 ## 考虑过的替代方案
@@ -34,5 +34,5 @@
 ## 后果
 
 - 生产方用 JSON 对象传行（`TypedRecords { schema: Spec, rows: Vec<Value> }`）；缺必填键、出现未知键或格子类型不对在编码期报错，解码时缺席的可选字段从对象里省去。
-- 同一棵 schema 树是 JSON Schema 转换器的未来输入；词表仍是动态 map 的键机制（ADR-0003），不改变 struct 字段的命名方式。
+- 同一棵 schema 树是 JSON Schema 转换器的输入（ADR-0004）；词表仍是动态 map 的键机制（ADR-0003），不改变 struct 字段的命名方式。
 - 嵌套 schema 是树而非引用图：递归类型无法表达（类型不能包含自己）。深度上限 64 是护栏；若将来需要递归 schema，再引入命名引用（词表工作已经有表机制）。

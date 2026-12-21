@@ -188,7 +188,7 @@ impl Spec {
     }
 }
 
-fn check_fields(fields: &[Field]) -> Result<(), Error> {
+pub(crate) fn check_fields(fields: &[Field]) -> Result<(), Error> {
     let mut seen = BTreeSet::new();
     let mut optional = 0usize;
     for f in fields {

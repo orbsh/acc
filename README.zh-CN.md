@@ -4,28 +4,32 @@
 
 acc 是一个 schema 驱动的二进制线格式。名字来自 aggregate（聚合）：一种编码把值、描述它的 schema 以及（通过词表）它使用的名字聚在一起。
 
+## 主卖点：schema 就是 acc
+
+schema 不是外部 IDL，也不是第二种线格式：它是用 acc 自己写出的值——一棵由通用值层组成的嵌套树（`str`、`uint`、`{"struct": [...]}`、`{"list": ...}`、`{"map": ...}`）。它能和数据一样任意嵌套（struct 套 struct、struct 的 list、struct 的 map），随数据一起传输，可以比较、求哈希，并且用和数据同一个解码器读取。带类型的记录批完全自描述：自己携带 schema，解码前不需要注册任何东西，也没有一条独立的 schema 信道需要同步。JSON Schema 只是这棵树的一种交换表示。
+
 ## 层次
 
 - **声明值（declared values）**：闭合类型按 schema 编码字段：可选字段用 presence 位图，位置化的值按声明顺序写入，没有字段名、没有类型字节、没有帧长度。`AccWire` 为 Rust 类型生成编解码。
-- **通用值层（the generic value layer）**：任意 JSON 形状的值（null、bool、int、uint、float、string、bytes、array、map）带一个单字节类型 tag，然后是负载。这是无 schema 的逃生口。
+- **通用值层（the generic value layer）**：任意 JSON 形状的值（null、bool、int、uint、float、string、array、map）带一个单字节类型 tag，然后是负载。这是无 schema 的逃生口。
 - **Records**：通用层里的同构记录数组：字段名写一次，然后每行一个带 tag 的值列表。自描述，不需要外部 schema。
 - **Typed records**：带 schema 的记录批：类型描述符随批一起传输，所以每格不用带类型 tag；可选字段用每行的 presence 位图；嵌套结构、列表、map 递归处理。
 
-带帧的消息是一个版本字节（`VERSION`）加编码后的值。无符号整数用 LEB128 varint，有符号整数用 zigzag varint；非最小 varint 拒收。
+带帧的消息是一个版本字节（`VERSION`，当前为 5）加编码后的值。无符号整数用 LEB128 varint，有符号整数用 zigzag varint；非最小 varint 拒收。
 
 ## 想法
 
-这些是格式围绕的性质。
+这些是格式围绕的性质；第一条是其余各条的根。
 
-1. **声明值不带字段 id。** protobuf 为每个在场字段付一个字段 tag，换来 schema 演进和跳过未知字段的能力。两端已经共享闭合 schema 时，这个 id 就是纯开销：acc 的声明值是位置化的，只有一个 presence 位图，没有逐字段 tag。
+1. **schema 本身用 acc 写，而且可以嵌套。** 类型描述符是一棵通用值层的树，所以 schema 和数据一样自描述：不需要外部 IDL，不需要第二种线格式来表示类型，解码前也不需要查 schema 注册表。嵌套不是特例——struct 套 struct、struct 的 list、struct 的 map 都是这棵树上普通节点——同一棵树还承担比较、求哈希、转 JSON Schema 和随批头传输。
 
-2. **schema 本身用 acc 写。** 类型描述符是一棵通用值层的树（`str`、`uint`、`{"struct": [...]}`、`{"list": ...}`）。schema 可以嵌套、比较、求哈希，并和数据用同一个解码器一起传递——不需要外部 IDL，也不需要第二种线格式来表示 schema。
+2. **声明值不带字段 id。** protobuf 为每个在场字段付一个字段 tag，换来 schema 演进和跳过未知字段的能力。两端已经共享闭合 schema 时，这个 id 就是纯开销：acc 的声明值是位置化的，只有一个 presence 位图，没有逐字段 tag。
 
-3. **类型化的行没有逐格 tag。** 一批记录声明了 schema 之后，每个格按声明类型编码：字符串和字节只带长度前缀，整数是 varint，定宽值直接写，可选字段只占行位图的一位。嵌套结构用同一规则递归。
+3. **类型化的行没有逐格 tag。** 一批记录声明了 schema 之后，每个格按声明类型编码：字符串只带长度前缀，整数是 varint，定宽值直接写，可选字段只占行位图的一位。嵌套结构用同一规则递归。
 
 4. **struct array 保持自描述。** `Records` 每批写一次形状，而不是每行重复键名（JSON/CBOR/MessagePack 对 map 列表的做法），也不要求 schema 存在批外（protobuf、Avro、FlatBuffers、Parquet 的前提）。带 schema 的类型化批把这个取舍从"重复 tag"换成"批头一次 schema"。
 
-5. **JSON Schema 是交换格式，不是定义。** acc 的 schema 树是主形态，它和 JSON Schema 双向转换，嵌套 schema 也包含在内（`struct` → object + required，optional → 从 required 中省略，list → array，map → additionalProperties，dynamic → 任意值）。JSON 里每行重复键、每个对象重复 schema，对交换表示可以接受，二进制侧不去模仿它。
+5. **JSON Schema 是交换格式，不是定义。** acc 的 schema 树是主形态。`Spec::to_json_schema` / `Spec::from_json_schema` 双向转换，嵌套 schema 也包含在内：`struct` → 带 `properties`/`required`/`additionalProperties: false` 的 object，optional → 从 `required` 省略，list → `items`，map → `additionalProperties`，dynamic → `true`，标量 → 对应 JSON 类型。JSON Schema 的 object 不承载字段顺序，所以顺序放在 `x-acc-order` 里；JSON 混在一起的符号性放在 `x-acc-kind: "uint"` 里。导入只接受这个结构子集，不认识的断言关键字（pattern、enum、ref、带声明字段的开放对象）直接拒绝而不是悄悄丢掉。
 
 6. **词表接口让 map 键数字化。** 高频 map 键可以换成数字 id，通过调用方拥有、带外传递的带作用域词表解析。每张词表有一个 `VocabId` 作用域和独立的 id 空间（id 从 1 开始，永不复用）；消费处在编码/解码时声明作用域 id，词表从不写进编码值，形态是静态的或只追加的。结构不需要这个：带类型的记录批把字段名在 schema 头里写一次，所以词表只服务动态 map 面。
 
@@ -33,7 +37,7 @@ acc 是一个 schema 驱动的二进制线格式。名字来自 aggregate（聚�
 
 ## 布局
 
-- `crates/acc`：编解码器本体：帧、声明值 trait（`Encode`、`Decode`、`Fields`、`Schema`）、通用值层、`Records` 和 typed records。
+- `crates/acc`：编解码器本体：帧、声明值 trait（`Encode`、`Decode`、`Fields`、`Schema`）、通用值层、`Records`、typed records、词表和 JSON Schema 互换。
 - `crates/acc_derive`：`AccWire` 派生，为 Rust 类型生成 `Encode`、`Decode`、`Fields` 和 `Schema`。
 
 ## 使用方

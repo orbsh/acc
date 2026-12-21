@@ -24,10 +24,11 @@
 - [x] 词表只用于 map；struct 和 `Spec` 的字段名留在 schema 头里（没有词表化 schema 形态）。拒绝路径：未知作用域、未知键 id、重复键 id、无词表解 tag 10。
 - [x] 测试锁住内联和 id 两种字节布局、作用域隔离、id 稳定性、嵌套 map、类型化记录的动态格子；缓存字节的调用方指引记录在 ADR-0003。
 
-## Phase 3 —— schema 互换
+## Phase 3 —— schema 互换（ADR-0004）
 
-- [ ] `Spec` 的 JSON Schema 导出（struct → object + required + `x-acc-order`，list → array，map → additionalProperties，dynamic → 不受约束，标量 → JSON 类型）。
-- [ ] JSON Schema 导入到 `Spec`，相同约定；嵌套 schema；记录映射表和有损之处。
+- [x] `Spec::to_json_schema` / `Spec::from_json_schema`：每种类型的嵌套转换（struct → 带 properties/required/`additionalProperties: false`/`x-acc-order` 的 object，optional → 从 required 省略，`uint` → `x-acc-kind: "uint"`，list → `items`，map → `additionalProperties`，dynamic → `true`，标量 → JSON 类型）。
+- [x] 导入接受结构子集（含 `{}`/只有注释关键字 → dynamic，闭合 object → struct，带 `additionalProperties` 的 object → map），忽略注释关键字，遇到不支持的关键字、union 类型、元组 items、`false`、带 properties 的开放对象、畸形扩展直接拒绝而不是丢弃。
+- [x] 测试：导出形状、嵌套往返、扩展驱动的顺序/required、无 `x-acc-order` 的回退顺序、dynamic 输入、拒绝清单、双向深度上限；映射和有损之处记录在 ADR-0004。
 
 ## Phase 4 —— 使用方（在各仓库跟踪）
 
