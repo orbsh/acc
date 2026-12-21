@@ -485,7 +485,8 @@ const TAG_FLOAT: u8 = 6;
 const TAG_STR: u8 = 7;
 const TAG_BYTES: u8 = 8;
 
-fn base64_encode(bytes: &[u8]) -> String {
+/// Standard base64 (with padding) used at JSON boundaries for bytes cells.
+pub fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -509,7 +510,8 @@ fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn base64_decode(text: &str) -> Result<Vec<u8>, Error> {
+/// Decode standard base64 (with padding) back to bytes.
+pub fn base64_decode(text: &str) -> Result<Vec<u8>, Error> {
     fn val(c: u8) -> Option<u8> {
         match c {
             b'A'..=b'Z' => Some(c - b'A'),
