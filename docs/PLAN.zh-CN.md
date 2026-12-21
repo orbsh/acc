@@ -11,11 +11,11 @@
 
 ## Phase 1 —— 带 schema 的类型化记录（ADR-0002）
 
-- [ ] `Spec` 描述符树：`null`/`bool`/`int`/`uint`/`float`/`str`/`dynamic`、`list`、`map`、带命名可选字段的 `struct`；作为通用 acc 值编码解码；深度上限 64；重复字段名拒收。
-- [ ] `TypedRecords { schema, rows }`：线布局 `[schema][行数][行]*`；顶层 schema 必须是 struct；无 tag 的格；每个 struct 覆盖可选字段的 presence 位图；缺席的可选字段解码为 `null`。
-- [ ] 编码期报错：行宽不对、格类型不对、schema 非法；解码期报错：输入截断、schema 非法。
-- [ ] 测试：每种类型的往返、嵌套 struct、struct 的 list/map、可选位图两态、错误用例，以及与 `Records` 在重复行场景下的大小比较（省掉逐格 tag）。
-- [ ] 文档同步：README 层次（typed records 已列出）、ADR-0002 状态。
+- [x] `Spec` 描述符树：`null`/`bool`/`int`/`uint`/`float`/`str`/`dynamic`、`list`、`map`、带命名可选字段的 `struct`；作为通用 acc 值编码解码；深度上限 64；重复字段名拒收。
+- [x] `TypedRecords { schema, rows }`：线布局 `[schema][行数][行]*`；顶层 schema 必须是 struct；无 tag 的格；每个 struct 覆盖可选字段的 presence 位图；行和嵌套 struct 都是 JSON 对象，解码时缺席的可选键省略。
+- [x] 编码期报错：缺必填字段、未知字段、格类型不对、schema 非法；解码期报错：输入截断、schema 非法。
+- [x] 测试：每种类型的往返、嵌套 struct、struct 的 list/map、可选位图两态、错误用例，以及与 `Records` 在重复行场景下的大小比较（省掉逐格 tag）。
+- [x] 文档同步：README 层次（typed records 已列出）、ADR-0002 状态。
 
 ## Phase 2 —— 词表接口（ADR-0003）
 

@@ -1,0 +1,488 @@
+//! Schema-bearing typed records (ADR-0002).
+//!
+//! A batch is `[schema][row count][row]*`. The schema is a `Spec` tree encoded with the generic
+//! value layer (so the schema is acc data too); the top-level schema must be a `struct`. Rows are
+//! JSON objects keyed by field name, written positionally in declaration order with no per-cell
+//! type tag, and every struct carries a presence bitmap over its optional fields.
+
+use serde_json::{Map, Number, Value};
+use std::collections::BTreeSet;
+
+use super::{
+    Decode, Encode, Error, Reader, Writer, decode_value, encode_value, read_bits, write_bits,
+};
+
+/// Maximum nesting depth of a schema tree and of the values that follow it.
+pub const MAX_DEPTH: usize = 64;
+
+/// One field of a `struct`: a name, a kind and whether it is optional.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Field {
+    pub name: String,
+    pub ty: Spec,
+    pub optional: bool,
+}
+
+/// A runtime type descriptor. Encoded as a generic acc value:
+///
+/// - simple kinds are strings: `"null"`, `"bool"`, `"int"`, `"uint"`, `"float"`, `"str"`, `"dyn"`;
+/// - `{"list": <spec>}`, `{"map": <spec>}` (string keys);
+/// - `{"struct": [{"name": <str>, "type": <spec>, "optional": true}...]}` (`optional` only when true).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Spec {
+    Null,
+    Bool,
+    /// Signed integer: zigzag varint.
+    Int,
+    /// Unsigned integer: LEB128 varint.
+    Uint,
+    /// f64 little-endian.
+    Float,
+    /// Length varint plus UTF-8 bytes.
+    Str,
+    /// The generic value layer, type tag included.
+    Dynamic,
+    List(Box<Spec>),
+    /// String keys, values of the inner spec.
+    Map(Box<Spec>),
+    Struct(Vec<Field>),
+}
+
+impl Spec {
+    /// Render the descriptor as a generic value.
+    pub fn to_value(&self) -> Result<Value, Error> {
+        self.to_value_at(1)
+    }
+
+    fn to_value_at(&self, depth: usize) -> Result<Value, Error> {
+        if depth > MAX_DEPTH {
+            return Err(Error::Value(format!("schema: nesting exceeds {MAX_DEPTH}")));
+        }
+        Ok(match self {
+            Spec::Null => Value::String("null".into()),
+            Spec::Bool => Value::String("bool".into()),
+            Spec::Int => Value::String("int".into()),
+            Spec::Uint => Value::String("uint".into()),
+            Spec::Float => Value::String("float".into()),
+            Spec::Str => Value::String("str".into()),
+            Spec::Dynamic => Value::String("dyn".into()),
+            Spec::List(inner) => {
+                let mut m = Map::new();
+                m.insert("list".into(), inner.to_value_at(depth + 1)?);
+                Value::Object(m)
+            }
+            Spec::Map(inner) => {
+                let mut m = Map::new();
+                m.insert("map".into(), inner.to_value_at(depth + 1)?);
+                Value::Object(m)
+            }
+            Spec::Struct(fields) => {
+                check_fields(fields)?;
+                let mut out = Vec::with_capacity(fields.len());
+                for f in fields {
+                    let mut m = Map::new();
+                    m.insert("name".into(), Value::String(f.name.clone()));
+                    m.insert("type".into(), f.ty.to_value_at(depth + 1)?);
+                    if f.optional {
+                        m.insert("optional".into(), Value::Bool(true));
+                    }
+                    out.push(Value::Object(m));
+                }
+                let mut root = Map::new();
+                root.insert("struct".into(), Value::Array(out));
+                Value::Object(root)
+            }
+        })
+    }
+
+    /// Read a descriptor from a generic value.
+    pub fn from_value(v: &Value) -> Result<Spec, Error> {
+        Self::from_value_at(v, 1)
+    }
+
+    fn from_value_at(v: &Value, depth: usize) -> Result<Spec, Error> {
+        if depth > MAX_DEPTH {
+            return Err(Error::Value(format!("schema: nesting exceeds {MAX_DEPTH}")));
+        }
+        match v {
+            Value::String(s) => match s.as_str() {
+                "null" => Ok(Spec::Null),
+                "bool" => Ok(Spec::Bool),
+                "int" => Ok(Spec::Int),
+                "uint" => Ok(Spec::Uint),
+                "float" => Ok(Spec::Float),
+                "str" => Ok(Spec::Str),
+                "dyn" => Ok(Spec::Dynamic),
+                other => Err(Error::Value(format!("schema: unknown type {other:?}"))),
+            },
+            Value::Object(map) => {
+                if map.len() != 1 {
+                    return Err(Error::Value(
+                        "schema: a compound descriptor names exactly one kind".into(),
+                    ));
+                }
+                let Some((kind, body)) = map.iter().next() else {
+                    return Err(Error::Value("schema: empty descriptor".into()));
+                };
+                match kind.as_str() {
+                    "list" => Ok(Spec::List(Box::new(Spec::from_value_at(body, depth + 1)?))),
+                    "map" => Ok(Spec::Map(Box::new(Spec::from_value_at(body, depth + 1)?))),
+                    "struct" => {
+                        let arr = body.as_array().ok_or_else(|| {
+                            Error::Value("schema: \"struct\" must be an array of fields".into())
+                        })?;
+                        let mut fields = Vec::with_capacity(arr.len());
+                        for item in arr {
+                            let obj = item.as_object().ok_or_else(|| {
+                                Error::Value("schema: a struct field must be an object".into())
+                            })?;
+                            let mut name = None;
+                            let mut ty = None;
+                            let mut optional = false;
+                            for (k, val) in obj {
+                                match k.as_str() {
+                                    "name" => {
+                                        let s = val.as_str().ok_or_else(|| {
+                                            Error::Value(
+                                                "schema: a field name must be a string".into(),
+                                            )
+                                        })?;
+                                        name = Some(s.to_string());
+                                    }
+                                    "type" => ty = Some(Spec::from_value_at(val, depth + 1)?),
+                                    "optional" => {
+                                        optional = val.as_bool().ok_or_else(|| {
+                                            Error::Value(
+                                                "schema: \"optional\" must be a boolean".into(),
+                                            )
+                                        })?;
+                                    }
+                                    other => {
+                                        return Err(Error::Value(format!(
+                                            "schema: unknown field key {other:?}"
+                                        )));
+                                    }
+                                }
+                            }
+                            let name = name.ok_or_else(|| {
+                                Error::Value("schema: a field is missing \"name\"".into())
+                            })?;
+                            let ty = ty.ok_or_else(|| {
+                                Error::Value("schema: a field is missing \"type\"".into())
+                            })?;
+                            fields.push(Field { name, ty, optional });
+                        }
+                        check_fields(&fields)?;
+                        Ok(Spec::Struct(fields))
+                    }
+                    other => Err(Error::Value(format!(
+                        "schema: unknown compound kind {other:?}"
+                    ))),
+                }
+            }
+            _ => Err(Error::Value(
+                "schema: a descriptor is a string or an object".into(),
+            )),
+        }
+    }
+}
+
+fn check_fields(fields: &[Field]) -> Result<(), Error> {
+    let mut seen = BTreeSet::new();
+    let mut optional = 0usize;
+    for f in fields {
+        if !seen.insert(f.name.as_str()) {
+            return Err(Error::Value(format!(
+                "schema: duplicate field name {:?}",
+                f.name
+            )));
+        }
+        if f.optional {
+            optional += 1;
+        }
+    }
+    if optional > 64 {
+        return Err(Error::Value(
+            "schema: a struct has at most 64 optional fields (the bitmap is a u64)".into(),
+        ));
+    }
+    Ok(())
+}
+
+impl Encode for Spec {
+    fn encode(&self, w: &mut Writer) -> Result<(), Error> {
+        let v = self.to_value()?;
+        encode_value(&v, w)
+    }
+}
+
+impl Decode for Spec {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
+        let v = decode_value(r)?;
+        Spec::from_value(&v)
+    }
+}
+
+/// A record batch whose schema travels in its header: `[schema][row count][row]*`.
+///
+/// Each row is a JSON object keyed by the top-level struct's field names. An optional field is
+/// present if and only if its key is in the object; decoding omits absent optional keys.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypedRecords {
+    pub schema: Spec,
+    pub rows: Vec<Value>,
+}
+
+fn top_fields(schema: &Spec) -> Result<&[Field], Error> {
+    match schema {
+        Spec::Struct(fields) => Ok(fields),
+        _ => Err(Error::Value(
+            "typed records: the top-level schema must be a struct".into(),
+        )),
+    }
+}
+
+impl Encode for TypedRecords {
+    fn encode(&self, w: &mut Writer) -> Result<(), Error> {
+        let fields = top_fields(&self.schema)?;
+        self.schema.encode(w)?;
+        w.put_usize(self.rows.len());
+        for row in &self.rows {
+            encode_struct(fields, row, w, 1)?;
+        }
+        Ok(())
+    }
+}
+
+impl Decode for TypedRecords {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
+        let schema = Spec::decode(r)?;
+        let fields = top_fields(&schema)?;
+        let n = r.get_usize()?;
+        let cap = n.min(r.remaining());
+        let mut rows = Vec::with_capacity(cap);
+        for _ in 0..n {
+            rows.push(decode_struct(fields, r, 1)?);
+        }
+        Ok(TypedRecords { schema, rows })
+    }
+}
+
+fn value_kind(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn type_error(expected: &str, v: &Value) -> Error {
+    Error::Value(format!(
+        "typed records: expected {expected}, got {}",
+        value_kind(v)
+    ))
+}
+
+fn encode_struct(
+    fields: &[Field],
+    value: &Value,
+    w: &mut Writer,
+    depth: usize,
+) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "typed records: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    let obj = match value {
+        Value::Object(obj) => obj,
+        other => return Err(type_error("an object for a struct", other)),
+    };
+    for k in obj.keys() {
+        if !fields.iter().any(|f| &f.name == k) {
+            return Err(Error::Value(format!("typed records: unknown field {k:?}")));
+        }
+    }
+    let optionals = fields.iter().filter(|f| f.optional).count();
+    if optionals > 0 {
+        let mut bits = 0u64;
+        let mut bit = 0usize;
+        for f in fields {
+            if f.optional {
+                if obj.contains_key(&f.name) {
+                    bits |= 1u64 << bit;
+                }
+                bit += 1;
+            }
+        }
+        write_bits(w, bits, optionals);
+    }
+    for f in fields {
+        match obj.get(&f.name) {
+            Some(v) => encode_spec(&f.ty, v, w, depth + 1)?,
+            None if f.optional => {}
+            None => {
+                return Err(Error::Value(format!(
+                    "typed records: missing required field {:?}",
+                    f.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn encode_spec(spec: &Spec, value: &Value, w: &mut Writer, depth: usize) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "typed records: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    match spec {
+        Spec::Null => {
+            if value.is_null() {
+                Ok(())
+            } else {
+                Err(type_error("null", value))
+            }
+        }
+        Spec::Bool => match value {
+            Value::Bool(b) => {
+                w.put_u8(u8::from(*b));
+                Ok(())
+            }
+            other => Err(type_error("bool", other)),
+        },
+        Spec::Int => match value.as_i64() {
+            Some(i) => {
+                w.put_zigzag(i);
+                Ok(())
+            }
+            None => Err(type_error("a signed integer", value)),
+        },
+        Spec::Uint => match value.as_u64() {
+            Some(u) => {
+                w.put_varint(u);
+                Ok(())
+            }
+            None => Err(type_error("an unsigned integer", value)),
+        },
+        Spec::Float => match value.as_f64() {
+            Some(f) => {
+                w.put_f64(f);
+                Ok(())
+            }
+            None => Err(type_error("a number", value)),
+        },
+        Spec::Str => match value.as_str() {
+            Some(s) => {
+                w.put_str(s);
+                Ok(())
+            }
+            None => Err(type_error("a string", value)),
+        },
+        Spec::Dynamic => encode_value(value, w),
+        Spec::List(inner) => match value {
+            Value::Array(items) => {
+                w.put_usize(items.len());
+                for item in items {
+                    encode_spec(inner, item, w, depth + 1)?;
+                }
+                Ok(())
+            }
+            other => Err(type_error("an array", other)),
+        },
+        Spec::Map(inner) => match value {
+            Value::Object(map) => {
+                w.put_usize(map.len());
+                for (k, v) in map {
+                    w.put_str(k);
+                    encode_spec(inner, v, w, depth + 1)?;
+                }
+                Ok(())
+            }
+            other => Err(type_error("an object", other)),
+        },
+        Spec::Struct(fields) => encode_struct(fields, value, w, depth),
+    }
+}
+
+fn decode_struct(fields: &[Field], r: &mut Reader<'_>, depth: usize) -> Result<Value, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "typed records: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    let optionals = fields.iter().filter(|f| f.optional).count();
+    let bits = if optionals > 0 {
+        read_bits(r, optionals)?
+    } else {
+        0
+    };
+    let mut obj = Map::new();
+    let mut bit = 0usize;
+    for f in fields {
+        if f.optional {
+            if (bits & (1u64 << bit)) != 0 {
+                let v = decode_spec(&f.ty, r, depth + 1)?;
+                obj.insert(f.name.clone(), v);
+            }
+            bit += 1;
+        } else {
+            let v = decode_spec(&f.ty, r, depth + 1)?;
+            obj.insert(f.name.clone(), v);
+        }
+    }
+    Ok(Value::Object(obj))
+}
+
+fn decode_spec(spec: &Spec, r: &mut Reader<'_>, depth: usize) -> Result<Value, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "typed records: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    match spec {
+        Spec::Null => Ok(Value::Null),
+        Spec::Bool => match r.get_u8()? {
+            0 => Ok(Value::Bool(false)),
+            1 => Ok(Value::Bool(true)),
+            b => Err(Error::Value(format!(
+                "typed records: invalid bool byte {b:#04x}"
+            ))),
+        },
+        Spec::Int => Ok(Value::Number(Number::from(r.get_zigzag()?))),
+        Spec::Uint => Ok(Value::Number(Number::from(r.get_varint()?))),
+        Spec::Float => {
+            let f = r.get_f64()?;
+            Number::from_f64(f)
+                .map(Value::Number)
+                .ok_or_else(|| Error::Value("typed records: non-finite float".into()))
+        }
+        Spec::Str => Ok(Value::String(r.get_str()?)),
+        Spec::Dynamic => decode_value(r),
+        Spec::List(inner) => {
+            let len = r.get_usize()?;
+            let cap = len.min(r.remaining());
+            let mut items = Vec::with_capacity(cap);
+            for _ in 0..len {
+                items.push(decode_spec(inner, r, depth + 1)?);
+            }
+            Ok(Value::Array(items))
+        }
+        Spec::Map(inner) => {
+            let len = r.get_usize()?;
+            let mut map = Map::new();
+            for _ in 0..len {
+                let k = r.get_str()?;
+                let v = decode_spec(inner, r, depth + 1)?;
+                map.insert(k, v);
+            }
+            Ok(Value::Object(map))
+        }
+        Spec::Struct(fields) => decode_struct(fields, r, depth),
+    }
+}

@@ -12,6 +12,9 @@
 //!   JS modules decode in place of the retired CBOR. A list of same-shaped records (`Records`)
 //!   is the one place the generic layer is not written row by row: the field names go once, then
 //!   one value list per row — the names are the shape, not the data.
+//! * **Typed records** — a record batch whose schema travels in the batch. The schema is a `Spec`
+//!   tree written with the generic value layer; rows carry no per-cell type tag and optional
+//!   fields ride a presence bitmap (ADR-0002).
 //!
 //! A framed message on the wire is one version byte (`VERSION`) followed by the encoded value.
 //! Integers are unsigned LEB128 varints (7 bits per byte, high bit = continuation) and signed
@@ -31,6 +34,9 @@
 use serde_json::{Map, Number, Value};
 use std::collections::HashMap;
 use std::fmt;
+
+mod typed;
+pub use typed::{Field, MAX_DEPTH, Spec, TypedRecords};
 
 /// Wire format version: the first byte of every framed message (frames and uplink outflows).
 pub const VERSION: u8 = 4;

@@ -11,11 +11,11 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 
 ## Phase 1 — schema-bearing typed records (ADR-0002)
 
-- [ ] `Spec` descriptor tree: `null`/`bool`/`int`/`uint`/`float`/`str`/`dynamic`, `list`, `map`, `struct` with named optional fields; encoded and decoded as a generic acc value; depth cap 64; duplicate field names rejected.
-- [ ] `TypedRecords { schema, rows }`: wire `[schema][row count][rows]`; top-level schema must be a struct; tag-free cells; per-struct presence bitmap over optional fields; absent optional decoded as `null`.
-- [ ] Encode errors for wrong row width, wrong cell kind, and malformed schema; decode errors for truncated input and invalid schema.
-- [ ] Tests: round trips of every kind, nested structs, lists/maps of structs, optional bitmap both states, error cases, and a size check against `Records` on the repeated-row case (no per-cell tag).
-- [ ] Docs synced: README layers (typed records is already listed), ADR-0002 status.
+- [x] `Spec` descriptor tree: `null`/`bool`/`int`/`uint`/`float`/`str`/`dynamic`, `list`, `map`, `struct` with named optional fields; encoded and decoded as a generic acc value; depth cap 64; duplicate field names rejected.
+- [x] `TypedRecords { schema, rows }`: wire `[schema][row count][rows]`; top-level schema must be a struct; tag-free cells; per-struct presence bitmap over optional fields; rows and nested structs are JSON objects, absent optional keys omitted on decode.
+- [x] Encode errors for missing required fields, unknown fields, wrong cell kind, and malformed schema; decode errors for truncated input and invalid schema.
+- [x] Tests: round trips of every kind, nested structs, lists/maps of structs, optional bitmap both states, error cases, and a size check against `Records` on the repeated-row case (no per-cell tag).
+- [x] Docs synced: README layers (typed records is already listed), ADR-0002 status.
 
 ## Phase 2 — vocabulary interface (ADR-0003)
 

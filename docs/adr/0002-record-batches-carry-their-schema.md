@@ -2,7 +2,7 @@
 
 > **Languages:** English (primary) · [中文](0002-record-batches-carry-their-schema.zh-CN.md)
 
-**Status:** Accepted (2026-12-21) — design; implementation in PLAN Phase 1.
+**Status:** Accepted (2026-12-21) — landed: `crates/acc/src/typed.rs` (`Spec`, `TypedRecords`), tests in `crates/acc/tests/typed_records.rs`.
 
 ## Context
 
@@ -12,14 +12,14 @@ That is one point on a spectrum. JSON, CBOR and MessagePack repeat the keys on e
 
 ## Decision
 
-1. **A typed record batch is schema + rows.** The wire layout is `[schema][row count][row]*`. The top-level schema must be a `struct`: its fields are the columns, and a row has one cell per field in declaration order. There is no per-cell type tag and no row length.
+1. **A typed record batch is schema + rows.** The wire layout is `[schema][row count][row]*`. The top-level schema must be a `struct`: its fields are the columns, and a row is a JSON object keyed by those field names (the wire writes the cells positionally in declaration order). There is no per-cell type tag and no row length.
 2. **The schema is an acc value.** A `Spec` descriptor is encoded with the generic value layer, so the schema travels inside the batch, nests arbitrarily (struct in struct, list of structs, map of structs), and is read by the decoder the format already has. No external IDL, and no second line format for types. The descriptor vocabulary:
    - simple kinds as strings: `null`, `bool`, `int` (signed zigzag varint), `uint` (unsigned LEB128 varint), `float` (f64 little-endian), `str` (length varint + UTF-8), `dynamic` (the generic value layer, tag included);
    - `{"list": <spec>}`, `{"map": <spec>}` (string keys, values of `<spec>`);
    - `{"struct": [{"name": <str>, "type": <spec>, "optional": true}...]}` — `optional` is written only when true.
    - Depth limit 64; duplicate field names in one struct are rejected; `bytes` waits for a value currency that can carry binary bytes (the current JSON value cannot emit the reserved tag).
-3. **Tag-free cells follow the declared type.** `null` writes nothing; `bool` one byte; `int`/`uint` varints; `float` eight bytes; `str` a length prefix and its bytes; lists and maps a count then elements keyed by the map's own order; structs a presence bitmap (only over optional fields, LSB first, `ceil(optional_fields / 8)` bytes — the same bitmap rule as declared values) followed by the required and present optional cells in declaration order.
-4. **Absence is the bitmap.** An optional cell equal to the JSON `null` is absent: its bit stays clear and no bytes are written; decoding an absent field yields `null`. A present `null` inside an optional `dynamic` field is therefore not distinguishable from absence; a caller that needs that distinction uses a required `dynamic` field or a wrapper type. A required cell may be `null` only under `null` or `dynamic`.
+3. **Tag-free cells follow the declared type.** `null` writes nothing; `bool` one byte; `int`/`uint` varints; `float` eight bytes; `str` a length prefix and its bytes; lists and maps a count then elements keyed by the map's own order; structs a presence bitmap (only over optional fields, LSB first, `ceil(optional_fields / 8)` bytes — the same bitmap rule as declared values) followed by the required and present optional cells in declaration order. A struct value in the Rust currency is a JSON object keyed by field names at every level (top-level row and nested struct alike).
+4. **Absence is key absence.** An optional field is present if and only if the object carries its key; a missing key is absent (its bit stays clear, no bytes are written), and decoding omits absent keys from the object. A key present with JSON `null` is a value: it is an encode error unless the field's spec is `null` or `dynamic`, where a present null is encodable and distinct from absence. A required field's key must be present; unknown keys are rejected.
 5. **The untyped `Records` stays.** A batch whose shapes vary per row, or whose consumer does not know the fields, stays on `Records` (names once, tagged cells). Typed batches are for the repeated-shape case; neither replaces the other.
 6. **JSON Schema is an interchange, not the definition.** Conversion in both directions (nested included) maps `struct` to an object with `required`, `optional` to omission from `required`, `list` to an array, `map` to `additionalProperties`, `dynamic` to an unconstrained schema, the scalar kinds to their JSON types. JSON Schema objects carry no field order, so the conversion carries the declaration order in an extension (`x-acc-order`) rather than pretending the document order is semantic. The exact keyword lands with the converter (PLAN Phase 3).
 7. **No wire version bump.** Every existing encoding is untouched: declared values, the generic value layer and `Records` produce the same bytes as in v4. `TypedRecords` is a new composite type whose own header is self-describing; a decoder that expects another type fails on the header, as with any type mismatch. The format `VERSION` byte stays at 4 until an existing encoding changes.
@@ -33,6 +33,6 @@ That is one point on a spectrum. JSON, CBOR and MessagePack repeat the keys on e
 
 ## Consequences
 
-- Producers pass typed cells as `serde_json::Value` rows (`TypedRecords { schema: Spec, rows: Vec<Vec<Value>> }`); a row with the wrong width or a cell of the wrong kind is an encode-time error, and decoding returns `null` for absent optionals.
+- Producers pass rows as JSON objects (`TypedRecords { schema: Spec, rows: Vec<Value> }`); a missing required key, an unknown key, or a cell of the wrong kind is an encode-time error, and decoding returns objects with absent optionals omitted.
 - The same schema tree is the future input to the JSON Schema converter and to a vocabulary-aware schema form; there is one place where field order, optionality and kinds are defined.
 - A nested schema is a tree, not a reference graph: recursive types are not expressible (a type cannot contain itself). Depth cap 64 is the guard; recursive schemas, if ever needed, introduce named references (the vocabulary work already has the table mechanism).
