@@ -2,7 +2,7 @@
 
 > **Languages:** English (primary) · [中文](0008-transparent-bytes-ordered-maps-and-schema-rows.zh-CN.md)
 
-**Status:** Accepted for the v2 experiment (2026-12-21) — landed on branch `v2`: `Spec::Bytes`, ordered `serde_json` maps, `encode_with_spec`/`decode_with_spec`, wire `VERSION = 8`.
+**Status:** Accepted (2026-12-21) — landed: `Spec::Bytes`, ordered `serde_json` maps, `encode_with_spec`/`decode_with_spec`, wire `VERSION = 8`.
 
 ## Context
 
@@ -53,7 +53,7 @@ whose names live in an okm field-name dictionary. Two acc gaps blocked that:
   the generic value layer can now emit tag 8 and map encoding order follows insertion order.
 - `Spec::Bytes` appears in JSON Schema as `{"type":"string","x-acc-kind":"bytes"}` with an
   optional `x-acc-len` for fixed width; descriptor form is `"bytes"` / `{"bytes": n}`.
-- Downstream fluxen/reflux on the v2 branch would need a version-byte/golden update and to
-  decide whether they want ordered maps; v2 is an experiment branch, so main stays at v7.
+- Downstream fluxen/reflux need a version-byte/golden update and a decision on ordered maps;
+  acc's main line moves to v8 with this change.
 - Map order becomes a caller-visible wire fact; tests lock byte equality across a decode/re-encode
   round trip.

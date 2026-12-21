@@ -2,7 +2,7 @@
 
 > **语言：** [English](0008-transparent-bytes-ordered-maps-and-schema-rows.md)（主版本） · 中文
 
-**状态：** 为 v2 实验接受（2026-12-21）——已在分支 `v2` 落地：`Spec::Bytes`、保序的 `serde_json` Map、`encode_with_spec`/`decode_with_spec`、wire `VERSION = 8`。
+**状态：** Accepted（2026-12-21）——已落地：`Spec::Bytes`、保序的 `serde_json` Map、`encode_with_spec`/`decode_with_spec`、wire `VERSION = 8`。
 
 ## 背景
 
@@ -24,5 +24,5 @@
 
 - `VERSION` 7 → 8；已有内联 schema 除版本字节外逐字节不变，但通用值层现在可以发 tag 8，map 编码顺序跟随插入顺序。
 - `Spec::Bytes` 在 JSON Schema 里导出为 `{"type":"string","x-acc-kind":"bytes"}`，定宽再加可选 `x-acc-len`；描述符形态是 `"bytes"` / `{"bytes": n}`。
-- v2 分支上的下游 fluxen/reflux 需要更新版本字节/golden，并决定是否接受保序 map；v2 是实验分支，main 仍停在 v7。
+- 下游 fluxen/reflux 需要更新版本字节/golden，并决定是否接受保序 map；acc 主线随本次变更到 v8。
 - map 顺序成为调用方可见的线上事实；测试锁定解码再编码的字节一致。

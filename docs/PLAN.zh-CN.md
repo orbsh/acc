@@ -51,12 +51,12 @@
 - [x] 编码器内联根 schema、把匹配的嵌套复合节点替换成 2 字节引用：`Spec::encode_with_schema_vocab`、`TypedRecords::encode_with_schema_vocab`；解码器在任意位置解析引用（含外部根引用）：`Spec::decode_with_schema_vocab`、`TypedRecords::decode_with_schema_vocab`；未知 id、id 0、缺作用域、引用展开超深度 64、普通路径解 kind 10 全部拒绝。
 - [x] `VERSION` 6 → 7；测试在 `crates/acc/tests/schema_vocab.rs`（压缩与往返、可选引用、标量不引用、静态/动态表、错误路径、深度上限）；acc-wasm 重建、Node golden 更新。
 
-## Phase 7 — 透明 Bytes、保序 Map、带外 schema 行（ADR-0008，v2 实验）
+## Phase 7 — 透明 Bytes、保序 Map、带外 schema 行（ADR-0008）
 
 - [x] `Spec::Bytes(Option<usize>)` kind 11 加宽度码；定宽编码时校验，变长带长度前缀；JSON 格为 base64；通用 tag 8 解码成 `acc:bytes:<base64>`；描述符/JSON Schema 形态。
 - [x] `serde_json` 打开 `preserve_order`；map 编解码保持插入顺序。
 - [x] `encode_with_spec` / `decode_with_spec`（schema 带外提供，可选 map 键词表作用域），从 crate 根导出。
-- [ ] 本分支的下游切换（main 仍停在 `VERSION = 7`）。
+- [ ] 下游切换（fluxen/reflux golden 与版本字节）。
 
 ## 阶段之外已落地
 

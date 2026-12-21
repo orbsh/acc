@@ -15,7 +15,7 @@ The schema is not an external IDL and not a second wire format: it is a first-cl
 - **Records** — a struct array in the generic layer: the field names are written once, then one tagged value list per row. Self-describing, no external schema.
 - **Typed records** — a schema-bearing record batch: the type descriptor travels in the batch as a tagged schema value (tag 0 + compact schema grammar), so cells carry no type tag; optional fields use a per-row presence bitmap; nested structs, lists and maps recurse.
 
-A framed message is one version byte (`VERSION`, currently 7) followed by the encoded value. Value tag 0 is the schema value (schema kind 10 is a schema-vocabulary reference); the generic value layer tags start at 1. Integers are unsigned LEB128 varints and signed integers are zigzag varints; overlong varints are refused.
+A framed message is one version byte (`VERSION`, currently 8) followed by the encoded value. Value tag 0 is the schema value (schema kind 10 is a schema-vocabulary reference); the generic value layer tags start at 1 (`TAG_BYTES = 8` is a length-prefixed raw byte string; in JSON it appears as `acc:bytes:<base64>`). Maps keep insertion order. Schema kind 11 is transparent bytes (`Spec::Bytes`, optional fixed width). Integers are unsigned LEB128 varints and signed integers are zigzag varints; overlong varints are refused.
 
 ## Ideas
 

@@ -51,12 +51,12 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 - [x] Encoders write the root schema inline and replace matching nested compounds with 2-byte refs: `Spec::encode_with_schema_vocab`, `TypedRecords::encode_with_schema_vocab`; decoders resolve refs anywhere including a root ref: `Spec::decode_with_schema_vocab`, `TypedRecords::decode_with_schema_vocab`; unknown id, id 0, missing scope, ref-expanded depth > 64 and plain decode of kind 10 all refused.
 - [x] `VERSION` 6 → 7; tests in `crates/acc/tests/schema_vocab.rs` (compression + roundtrip, optional refs, scalar never referenced, static/dynamic tables, errors, depth cap); acc-wasm rebuilt and Node golden updated.
 
-## Phase 7 — transparent bytes, ordered maps, caller-supplied schema rows (ADR-0008, v2 experiment)
+## Phase 7 — transparent bytes, ordered maps, caller-supplied schema rows (ADR-0008)
 
 - [x] `Spec::Bytes(Option<usize>)` kind 11 with width code; fixed width checked on encode, variable length prefixed; JSON cells base64; generic tag 8 decodes to `acc:bytes:<base64>`; descriptor/JSON Schema forms.
 - [x] `serde_json` `preserve_order`; map encode/decode preserves insertion order.
 - [x] `encode_with_spec` / `decode_with_spec` (schema supplied out of band, optional map-key vocab scope), exported from the crate root.
-- [ ] downstream cutover on this branch (main remains on `VERSION = 7`).
+- [ ] downstream cutover (fluxen/reflux goldens and version byte).
 
 ## Landed outside the phases
 

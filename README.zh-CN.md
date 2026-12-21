@@ -15,7 +15,7 @@ schema 不是外部 IDL，也不是第二种线格式：它是带 tag 0（`TAG_S
 - **Records**：通用层里的同构记录数组：字段名写一次，然后每行一个带 tag 的值列表。自描述，不需要外部 schema。
 - **Typed records**：带 schema 的记录批：类型描述符作为带 tag 的 schema 值（tag 0 + 紧凑 schema 语法）随批一起传输，所以每格不用带类型 tag；可选字段用每行的 presence 位图；嵌套结构、列表、map 递归处理。
 
-带帧的消息是一个版本字节（`VERSION`，当前为 7）加编码后的值。值 tag 0 是 schema 值（schema kind 10 是 schema 词表引用）；通用值层的 tag 从 1 开始。无符号整数用 LEB128 varint，有符号整数用 zigzag varint；非最小 varint 拒收。
+带帧的消息是一个版本字节（`VERSION`，当前为 8）加编码后的值。值 tag 0 是 schema 值（schema kind 10 是 schema 词表引用）；通用值层的 tag 从 1 开始（`TAG_BYTES = 8` 是带长度前缀的原始字节串，JSON 里表现为 `acc:bytes:<base64>`）。Map 保持插入顺序。Schema kind 11 是透明 bytes（`Spec::Bytes`，可选固定宽度）。无符号整数用 LEB128 varint，有符号整数用 zigzag varint；非最小 varint 拒收。
 
 ## 想法
 
