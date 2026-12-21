@@ -523,7 +523,7 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, Error> {
         }
     }
     let raw = text.as_bytes();
-    if raw.len() % 4 != 0 {
+    if !raw.len().is_multiple_of(4) {
         return Err(Error::Value("acc: base64 length is not a multiple of 4".into()));
     }
     let mut out = Vec::with_capacity(raw.len() / 4 * 3);
