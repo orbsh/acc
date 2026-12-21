@@ -21,7 +21,7 @@ That is one point on a spectrum. JSON, CBOR and MessagePack repeat the keys on e
    JSON-shaped descriptor tree (`Spec::to_value` / `Spec::from_value`) is a display and JSON Schema
    interchange form, not the wire form. Compound subtrees may be referenced through a caller-owned
    schema vocabulary (kind 10, ADR-0007); the root stays inline. The descriptor vocabulary:
-   - simple kinds as strings: `null`, `bool`, `int` (signed zigzag varint), `uint` (unsigned LEB128 varint), `float` (f64 little-endian), `str` (length varint + UTF-8), `dynamic` (the generic value layer, tag included);
+   - simple kinds as strings: `null`, `bool`, `int` (signed zigzag varint), `uint` (unsigned prefix-monotonic varint, ADR-0011), `float` (f64 little-endian), `str` (length varint + UTF-8), `dynamic` (the generic value layer, tag included);
    - `{"list": <spec>}`, `{"map": <spec>}` (string keys, values of `<spec>`);
    - `{"struct": [{"name": <str>, "type": <spec>, "optional": true}...]}` — `optional` is written only when true.
    - Depth limit 64; duplicate field names in one struct are rejected; `bytes` waits for a value currency that can carry binary bytes (the current JSON value cannot emit the reserved tag).
@@ -31,7 +31,8 @@ That is one point on a spectrum. JSON, CBOR and MessagePack repeat the keys on e
 6. **JSON Schema is an interchange, not the definition.** Conversion in both directions (nested included) maps `struct` to an object with `required`, `optional` to omission from `required`, `list` to an array, `map` to `additionalProperties`, `dynamic` to an unconstrained schema, the scalar kinds to their JSON types. `x-acc-order` carries the declaration order (JSON Schema objects carry none) and `x-acc-kind: "uint"` the unsigned integer kind; the converter with its mapping and refused constructs is ADR-0004.
 7. **Wire versions.** Typed records landed at `VERSION` 4 without touching existing encodings;
    the vocabulary map tag of ADR-0003 moved the format to `VERSION` 5; ADR-0006 moves it to
-   `VERSION` 6 (schema tag 0 + compact schema grammar, generic value tags shifted by one).
+   `VERSION` 6 (schema tag 0 + compact schema grammar, generic value tags shifted by one);
+   ADR-0011 moves it to `VERSION` 9 (prefix-monotonic unsigned varint).
 
 ## Alternatives considered
 

@@ -15,7 +15,7 @@ schema 不是外部 IDL，也不是第二种线格式：它是带 tag 0（`TAG_S
 - **Records**：通用层里的同构记录数组：字段名写一次，然后每行一个带 tag 的值列表。自描述，不需要外部 schema。
 - **Typed records**：带 schema 的记录批：类型描述符作为带 tag 的 schema 值（tag 0 + 紧凑 schema 语法）随批一起传输，所以每格不用带类型 tag；可选字段用每行的 presence 位图；嵌套结构、列表、map 递归处理。
 
-带帧的消息是一个版本字节（`VERSION`，当前为 8）加编码后的值。值 tag 0 是 schema 值（schema kind 10 是 schema 词表引用）；通用值层的 tag 从 1 开始（`TAG_BYTES = 8` 是带长度前缀的原始字节串，JSON 里表现为 `acc:bytes:<base64>`）。Map 保持插入顺序。Schema kind 11 是透明 bytes（`Spec::Bytes`，可选固定宽度）。无符号整数用 LEB128 varint，有符号整数用 zigzag varint；非最小 varint 拒收。
+带帧的消息是一个版本字节（`VERSION`，当前为 9）加编码后的值。值 tag 0 是 schema 值（schema kind 10 是 schema 词表引用）；通用值层的 tag 从 1 开始（`TAG_BYTES = 8` 是带长度前缀的原始字节串，JSON 里表现为 `acc:bytes:<base64>`）。Map 保持插入顺序。Schema kind 11 是透明 bytes（`Spec::Bytes`，可选固定宽度）。无符号整数用唯一一种前缀单调 varint（宽度由首字节前导 1 位数给出，负载大端，字节序等于值序），有符号整数用同一布局上的 zigzag varint；非最小宽度 varint 拒收。
 
 ## 想法
 
@@ -33,7 +33,7 @@ schema 不是外部 IDL，也不是第二种线格式：它是带 tag 0（`TAG_S
 
 6. **词表接口让 map 键数字化。** 高频 map 键可以换成数字 id，通过调用方拥有、带外传递的带作用域词表解析。每张词表有一个 `VocabId` 作用域和独立的 id 空间（id 从 1 开始，永不复用）；消费处在编码/解码时声明作用域 id，词表从不写进编码值，形态是静态的或只追加的。结构不需要这个：带类型的记录批把字段名在 schema 头里写一次，所以词表只服务动态 map 面。独立的 schema 词表对复合 schema 子树做同样的事：`SchemaVocab`/`SchemaVocabs`（同样是带作用域、带外、id 从 1 起、静态或只追加的形态，独立注册表所以不会和键名 id 相撞）支撑 schema kind 10 引用；根 schema 保持内联，重复的嵌套 schema 只花 2 字节。
 
-7. **它的边界。** acc 不是有序键编码（字节序要等于值序时用定宽大端或前缀单调整数），不是列式，也不打算靠字段跳过做前向兼容：闭合 schema 的演进靠版本或 schema 身份，而不是给每个字段付 tag。
+7. **它的边界。** acc 的无符号 varint 是前缀单调的（字节序等于值序），但 acc 不是有序键编码：有符号整数是 zigzag，长度和 presence 位图不是键，记录和 map 保持调用方顺序；整个键都要按字节排序时请用专门的有序编码。acc 不是列式，也不打算靠字段跳过做前向兼容：闭合 schema 的演进靠版本或 schema 身份，而不是给每个字段付 tag。
 
 ## 布局
 

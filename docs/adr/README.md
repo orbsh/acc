@@ -12,3 +12,4 @@
 - [0008 — Transparent bytes, ordered maps, and caller-supplied schema rows](0008-transparent-bytes-ordered-maps-and-schema-rows.md)
 - [0009 — Random field access lives in the core crate](0009-random-field-access-stays-in-core.md)
 - [0010 — Dynamic values can be fields or roots](0010-dynamic-values-as-fields-and-roots.md)
+- [0011 — One unsigned varint: prefix-monotonic, byte order equals value order](0011-one-prefix-monotonic-varint.md)

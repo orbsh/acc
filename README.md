@@ -15,7 +15,7 @@ The schema is not an external IDL and not a second wire format: it is a first-cl
 - **Records** — a struct array in the generic layer: the field names are written once, then one tagged value list per row. Self-describing, no external schema.
 - **Typed records** — a schema-bearing record batch: the type descriptor travels in the batch as a tagged schema value (tag 0 + compact schema grammar), so cells carry no type tag; optional fields use a per-row presence bitmap; nested structs, lists and maps recurse.
 
-A framed message is one version byte (`VERSION`, currently 8) followed by the encoded value. Value tag 0 is the schema value (schema kind 10 is a schema-vocabulary reference); the generic value layer tags start at 1 (`TAG_BYTES = 8` is a length-prefixed raw byte string; in JSON it appears as `acc:bytes:<base64>`). Maps keep insertion order. Schema kind 11 is transparent bytes (`Spec::Bytes`, optional fixed width). Integers are unsigned LEB128 varints and signed integers are zigzag varints; overlong varints are refused.
+A framed message is one version byte (`VERSION`, currently 9) followed by the encoded value. Value tag 0 is the schema value (schema kind 10 is a schema-vocabulary reference); the generic value layer tags start at 1 (`TAG_BYTES = 8` is a length-prefixed raw byte string; in JSON it appears as `acc:bytes:<base64>`). Maps keep insertion order. Schema kind 11 is transparent bytes (`Spec::Bytes`, optional fixed width). Unsigned integers use one prefix-monotonic varint (width from the first byte's leading 1-bits, big-endian payload, so byte order equals value order) and signed integers are zigzag varints over the same layout; non-minimal varint widths are refused.
 
 ## Ideas
 
@@ -33,7 +33,7 @@ These are the properties the format is built around; the first is the one the re
 
 6. **A vocabulary interface makes map keys numeric.** Repeated map keys can be replaced by numeric ids resolved through a scoped vocabulary the caller owns and passes out of band. Each vocabulary has a `VocabId` scope with its own id space (ids start at 1, never reused); the consuming site declares the scope id at encode/decode time, the table is never inside the encoded value, and the table is either static or append-only. Structures do not need this: a typed record batch keeps its field names in the schema header once, so the vocabulary serves the dynamic map surface only. A separate schema vocabulary does the same for compound schema subtrees: `SchemaVocab`/`SchemaVocabs` (same scoped, out-of-band, id-from-1, static or append-only shape, own registry so ids cannot collide with key names) backs schema kind 10 references; the root schema stays inline and repeated nested schemas cost two bytes.
 
-7. **Where it stops.** acc is not an ordered key encoding (use fixed-width big-endian or prefix-monotonic integers where byte order must equal value order), not columnar, and deliberately not forward-compatible by field-skipping: a closed schema evolves by a version or schema identity, not by paying a tag on every field.
+7. **Where it stops.** acc's unsigned varints are prefix-monotonic (byte order equals value order), but acc is not an ordered key encoding: signed integers are zigzag, lengths and presence bitmaps are not keys, and records/maps keep their caller order. Use a dedicated ordered encoding when the whole key must sort by bytes. acc is not columnar and deliberately not forward-compatible by field-skipping: a closed schema evolves by a version or schema identity, not by paying a tag on every field.
 
 ## Layout
 

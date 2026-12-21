@@ -12,3 +12,4 @@
 - [0008 — 透明 Bytes、保序 Map 与调用方提供的 schema 行](0008-transparent-bytes-ordered-maps-and-schema-rows.zh-CN.md)
 - [0009 — 随机字段读写留在核心 crate](0009-random-field-access-stays-in-core.zh-CN.md)
 - [0010 — 动态值既可以做字段也可以做根](0010-dynamic-values-as-fields-and-roots.zh-CN.md)
+- [0011 — 一种无符号 varint：前缀单调，字节序等于值序](0011-one-prefix-monotonic-varint.zh-CN.md)

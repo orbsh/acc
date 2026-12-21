@@ -58,6 +58,12 @@
 - [x] `encode_with_spec` / `decode_with_spec`（schema 带外提供，可选 map 键词表作用域），从 crate 根导出。
 - [ ] 下游切换（fluxen/reflux golden 与版本字节）。
 
+## Phase 8 —— 唯一一种前缀单调无符号 varint（ADR-0011）
+
+- [x] 把 `Writer::put_varint` / `Reader::get_varint` 的 LEB128 换成 okm 的前缀单调布局（宽度由前导 1 位数给出，负载大端，宽度 9 = `0xFF` + 8 字节 `u64`）；所有 schema id、个数、长度、值、类型化格和访问跳过都用它。
+- [x] ZigZag 在新无符号编码之上保持不变；拒绝截断输入和非最小宽度。
+- [x] `VERSION` 8 → 9；`crates/acc/src/lib.rs` 增加宽度边界（`0`、`127`、`128`、`1000`、`16383`、`16384`、`u64::MAX`）的 golden/往返测试和非最小拒绝测试；acc-wasm 重建并更新 Node golden；修订 `v0.7.0`。
+
 ## 阶段之外已落地
 
 - [x] `crates/acc-wasm` —— 通用 wasm 解码器（通用值、类型化记录批）、JS 加载器、Node 测试、入库的 wasm（ADR-0005）；acc-wasm 是独立 crate，用 `--target wasm32-unknown-unknown` 构建。

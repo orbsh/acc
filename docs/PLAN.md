@@ -62,6 +62,12 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 - [x] Rev `v0.6.1`: native value codec, random field access and dynamic-root clarifications.
 - [ ] downstream cutover (fluxen/reflux goldens and version byte).
 
+## Phase 8 — one prefix-monotonic unsigned varint (ADR-0011)
+
+- [x] Replace LEB128 in `Writer::put_varint` / `Reader::get_varint` with okm's prefix-monotonic layout (width from leading ones, big-endian payload, width 9 = `0xFF` + 8-byte `u64`); every schema id, count, length, value, typed cell and access skip uses it.
+- [x] Keep ZigZag unchanged on top of the new unsigned encoding; reject truncated input and non-minimal widths.
+- [x] `VERSION` 8 → 9; golden/roundtrip tests for width boundaries (`0`, `127`, `128`, `1000`, `16383`, `16384`, `u64::MAX`) and non-minimal rejection in `crates/acc/src/lib.rs`; acc-wasm rebuilt and Node golden updated; rev `v0.7.0`.
+
 ## Landed outside the phases
 
 - [x] `crates/acc-wasm` — generic wasm decoder (generic values, typed record batches), JS loader, Node test, committed wasm (ADR-0005); acc-wasm is its own standalone crate built with `--target wasm32-unknown-unknown`.
