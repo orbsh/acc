@@ -106,8 +106,8 @@ fn nested_maps_and_arrays_use_the_same_scope() {
 fn a_duplicate_key_id_in_one_map_is_refused() {
     let mut vocabs = Vocabs::new();
     vocabs.insert(Vocab::from_names(VocabId(1), ["k"]).expect("scope 1"));
-    // TAG_MAP_VOCAB, count 2, then (id 1, int 1) twice: 10 02 01 03 02 01 03 02.
-    let bytes = [10u8, 2, 1, 3, 2, 1, 3, 2];
+    // TAG_MAP_VOCAB, count 2, then (id 1, int 1) twice: 11 02 01 04 02 01 04 02.
+    let bytes = [11u8, 2, 1, 4, 2, 1, 4, 2];
     assert!(acc::decode_value_bytes_with_vocab(&bytes, &vocabs, VocabId(1)).is_err());
 }
 

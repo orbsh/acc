@@ -6,22 +6,22 @@ acc is a schema-driven binary wire format. The name is from *aggregate*: one enc
 
 ## The main selling point: the schema is acc
 
-The schema is not an external IDL and not a second wire format: it is a value written in acc itself, a nested tree of the generic value layer (`str`, `uint`, `{"struct": [...]}`, `{"list": ...}`, `{"map": ...}`). It nests as deep as the data does — struct in struct, list of struct, map of struct — and it travels with the data, compares, hashes and is read by the same decoder that reads the data. A typed record batch is fully self-describing: it carries its own schema, nothing has to be registered before decoding, and there is no separate schema channel to keep in sync. The self-describing layers also ship with a generic wasm decoder (`crates/acc-wasm`) that reads value bytes and typed record batches without any vocabulary. JSON Schema exists only as an interchange representation of that tree.
+The schema is not an external IDL and not a second wire format: it is a first-class acc value with tag 0 (`TAG_SCHEMA`), followed by its own compact schema grammar — a kind byte per node (struct, list, map, scalar), field names and an optional bit for structs, nested as deep as the data. It travels with the data, compares, hashes, is read by the same `Reader`/`Writer`, and nests as deep as the data does (struct in struct, list of struct, map of struct). A typed record batch is fully self-describing: it carries its own schema, nothing has to be registered before decoding, and there is no separate schema channel to keep in sync. The JSON-shaped descriptor tree produced by `Spec::to_value` / `Spec::from_value` is a display and interchange form, not the wire form. The self-describing layers also ship with a generic wasm decoder (`crates/acc-wasm`) that reads value bytes and typed record batches without any vocabulary. JSON Schema exists only as an interchange representation of that tree.
 
 ## Layers
 
 - **Declared values** — closed types encode their fields by the schema: a presence bitmap for optional fields, positional values in declaration order, no field names, no type bytes, no frame lengths. `AccWire` generates the codec for Rust types.
 - **The generic value layer** — an arbitrary JSON-shaped value (null, bool, int, uint, float, string, array, map) carries a one-byte type tag, then its payload. This is the schema-less escape hatch.
 - **Records** — a struct array in the generic layer: the field names are written once, then one tagged value list per row. Self-describing, no external schema.
-- **Typed records** — a schema-bearing record batch: the type descriptor travels in the batch, so cells carry no type tag; optional fields use a per-row presence bitmap; nested structs, lists and maps recurse.
+- **Typed records** — a schema-bearing record batch: the type descriptor travels in the batch as a tagged schema value (tag 0 + compact schema grammar), so cells carry no type tag; optional fields use a per-row presence bitmap; nested structs, lists and maps recurse.
 
-A framed message is one version byte (`VERSION`, currently 5) followed by the encoded value. Integers are unsigned LEB128 varints and signed integers are zigzag varints; overlong varints are refused.
+A framed message is one version byte (`VERSION`, currently 6) followed by the encoded value. Value tag 0 is the schema value; the generic value layer tags start at 1. Integers are unsigned LEB128 varints and signed integers are zigzag varints; overlong varints are refused.
 
 ## Ideas
 
 These are the properties the format is built around; the first is the one the rest follow from.
 
-1. **The schema is written in acc itself, and it nests.** A type descriptor is a tree of the generic value layer, so the schema is self-describing in exactly the same way the data is: no external IDL, no second wire format for types, no schema registry to consult before decoding. Nesting is not a special feature — struct in struct, list of struct, map of struct are ordinary nodes in that tree — and the same tree is what compares, hashes, converts to JSON Schema and travels in a batch header.
+1. **The schema is written in acc itself, tagged first, and it nests.** Tag 0 is a first-class schema value with its own compact grammar, so schema and data share one `Reader`/`Writer` and one versioned format: no external IDL, no second wire format for types, no schema registry to consult before decoding. Nesting is not a special feature — struct in struct, list of struct, map of struct are ordinary nodes in that schema tree — and the same tree is what compares, hashes, converts to JSON Schema and travels in a batch header. The generic JSON-shaped map form of a schema (`Spec::to_value`) is for display and interchange only.
 
 2. **Declared values carry no field ids.** Protobuf spends a field tag per present field to buy schema evolution and skipping unknown fields. When both ends already share a closed schema, that id is pure overhead: acc's declared values are positional, with one presence bitmap and no per-field tag at all.
 

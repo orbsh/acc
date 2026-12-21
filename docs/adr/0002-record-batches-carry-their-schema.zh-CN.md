@@ -2,7 +2,7 @@
 
 > **语言：** [English](0002-record-batches-carry-their-schema.md)（主版本） · 中文
 
-**状态：** 已接受（2026-12-21）—— 已落地：`crates/acc/src/typed.rs`（`Spec`、`TypedRecords`），测试在 `crates/acc/tests/typed_records.rs`。
+**状态：** Accepted（2026-12-21）——已落地：`crates/acc/src/typed.rs`（`Spec`、`TypedRecords`），测试在 `crates/acc/tests/typed_records.rs`。第 2 条的 schema 编码已由 ADR-0006 修订（tag 0 + 紧凑 schema 语法，wire v6）；JSON map 形态现在只是转换/显示形态。
 
 ## 背景
 
@@ -13,7 +13,7 @@
 ## 决定
 
 1. **类型化记录批 = schema + 行。** 线布局是 `[schema][行数][行]*`。顶层 schema 必须是 `struct`：它的字段就是列，每行是一个以字段名为键的 JSON 对象（线上按声明顺序位置化写格）。没有逐格类型 tag，也没有行长。
-2. **schema 是一个 acc 值。** `Spec` 描述符用通用值层编码，所以 schema 随批一起走，可以任意嵌套（struct 套 struct、struct 的列表、struct 的 map），并且用格式已有的解码器读取。不需要外部 IDL，也不需要第二种线格式来表示类型。描述符词表：
+2. **schema 是一等 acc 值（ADR-0006）。** `Spec` 描述符写成 tag 0（`TAG_SCHEMA`）加紧凑 schema 语法：每个节点一个 kind 字节（struct、list、map、标量），struct 带字段数和字段名与 optional 位，可以任意嵌套（struct 套 struct、struct 的列表、struct 的 map）。它随批一起走，用格式自己的读写器读取，不需要外部 IDL，也不需要第二种线格式来表示类型。JSON 形状的描述符树（`Spec::to_value` / `Spec::from_value`）是显示和 JSON Schema 交换形态，不是线上形态。描述符词表：
    - 简单类型写成字符串：`null`、`bool`、`int`（有符号 zigzag varint）、`uint`（无符号 LEB128 varint）、`float`（f64 小端）、`str`（长度 varint + UTF-8）、`dynamic`（通用值层，带 tag）；
    - `{"list": <spec>}`、`{"map": <spec>}`（字符串键，值为 `<spec>`）；
    - `{"struct": [{"name": <str>, "type": <spec>, "optional": true}...]}`——`optional` 只在为真时写。
@@ -22,7 +22,7 @@
 4. **缺席是键缺席。** 可选字段存在当且仅当对象带这个键；缺少键即缺席（对应位为 0，不写字节），解码时把缺席的键从对象里省去。键存在且值为 JSON `null` 是一个值：字段 spec 为 `null` 或 `dynamic` 时可编码，且与缺席可区分；其他类型报编码错误。必填字段的键必须存在；未知键拒收。
 5. **无类型的 `Records` 保留。** 每行形状可能变化、或使用方不知道字段的记录批继续用 `Records`（名字一次 + 带 tag 的格）。类型化批用于形状重复的情况；两者不互相替代。
 6. **JSON Schema 是交换格式，不是定义。** 双向转换（含嵌套）把 `struct` 映到带 `required` 的 object，把 `optional` 映到从 `required` 省略，`list` 映到 array，`map` 映到 `additionalProperties`，`dynamic` 映到不受约束的 schema，标量类型映到对应 JSON 类型。`x-acc-order` 承载声明顺序（JSON Schema 的 object 不承载顺序），`x-acc-kind: "uint"` 承载无符号整数类型；转换器、映射表和拒绝的构造见 ADR-0004。
-7. **类型化记录不升 wire 版本。** 所有已有编码不变：声明值、通用值层和 `Records` 产出的字节与 v4 相同；`TypedRecords` 是新的复合类型，头自身自描述，期待别的类型的解码器会在头部失败。类型化记录落地时 `VERSION` 是 4；是 ADR-0003 的词表 map tag 把格式升到 `VERSION` 5。
+7. **线版本。** 类型化记录在 `VERSION` 4 落地且不改已有编码；ADR-0003 的词表 map tag 把格式升到 `VERSION` 5；ADR-0006 把它升到 `VERSION` 6（schema tag 0 + 紧凑 schema 语法，通用值 tag 顺移一位）。
 
 ## 考虑过的替代方案
 

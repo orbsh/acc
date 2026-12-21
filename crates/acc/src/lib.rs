@@ -13,8 +13,9 @@
 //!   is the one place the generic layer is not written row by row: the field names go once, then
 //!   one value list per row — the names are the shape, not the data.
 //! * **Typed records** — a record batch whose schema travels in the batch. The schema is a `Spec`
-//!   tree written with the generic value layer; rows carry no per-cell type tag and optional
-//!   fields ride a presence bitmap (ADR-0002).
+//!   tree encoded as a first-class acc value: tag `TAG_SCHEMA` (0) followed by a compact schema
+//!   grammar, not by a generic value map. Rows carry no per-cell type tag and optional fields
+//!   ride a presence bitmap (ADR-0002).
 //!
 //! A framed message on the wire is one version byte (`VERSION`) followed by the encoded value.
 //! Integers are unsigned LEB128 varints (7 bits per byte, high bit = continuation) and signed
@@ -46,8 +47,9 @@ pub use typed::{Field, MAX_DEPTH, Spec, TypedRecords};
 pub use vocab::{Vocab, VocabId, Vocabs};
 
 /// Wire format version: the first byte of every framed message (frames and uplink outflows).
-/// v5 adds the vocabulary-keyed map tag (`TAG_MAP_VOCAB`).
-pub const VERSION: u8 = 5;
+/// v6 moves `TAG_SCHEMA` to the front of the tag space (0) and gives the schema its own compact
+/// encoding; the generic value tags shift by one (null is 1, map vocab is 11).
+pub const VERSION: u8 = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -469,18 +471,22 @@ impl<T: Decode> Decode for Box<T> {
 // The generic value layer (serde_json::Value)
 // ---------------------------------------------------------------------------------------------
 
-const TAG_NULL: u8 = 0;
-const TAG_FALSE: u8 = 1;
-const TAG_TRUE: u8 = 2;
-const TAG_INT: u8 = 3;
-const TAG_UINT: u8 = 4;
-const TAG_FLOAT: u8 = 5;
-const TAG_STR: u8 = 6;
-const TAG_BYTES: u8 = 7;
-const TAG_ARRAY: u8 = 8;
-const TAG_MAP: u8 = 9;
+/// The first value tag: a schema as data (`Spec`, ADR-0002). A schema is a first-class acc value
+/// with its own compact grammar; generic JSON-shaped value decoding refuses it.
+const TAG_SCHEMA: u8 = 0;
+/// The generic value layer starts at 1 so tag 0 stays reserved for the schema value.
+const TAG_NULL: u8 = 1;
+const TAG_FALSE: u8 = 2;
+const TAG_TRUE: u8 = 3;
+const TAG_INT: u8 = 4;
+const TAG_UINT: u8 = 5;
+const TAG_FLOAT: u8 = 6;
+const TAG_STR: u8 = 7;
+const TAG_BYTES: u8 = 8;
+const TAG_ARRAY: u8 = 9;
+const TAG_MAP: u8 = 10;
 /// A map whose keys are vocabulary ids (ADR-0003): count, then `[key id varint][value]*`.
-const TAG_MAP_VOCAB: u8 = 10;
+const TAG_MAP_VOCAB: u8 = 11;
 
 fn encode_value(v: &Value, w: &mut Writer) -> Result<(), Error> {
     match v {
@@ -570,6 +576,9 @@ fn decode_value(r: &mut Reader<'_>) -> Result<Value, Error> {
         }
         TAG_MAP_VOCAB => Err(Error::Value(
             "map keys are vocabulary ids; decode with a vocabulary scope".into(),
+        )),
+        TAG_SCHEMA => Err(Error::Value(
+            "schema is a first-class acc value; decode it with Spec".into(),
         )),
         other => Err(Error::Tag(other, "value")),
     }
@@ -681,6 +690,9 @@ fn decode_value_vocab(r: &mut Reader<'_>, vocab: &Vocab) -> Result<Value, Error>
             }
             Ok(Value::Object(map))
         }
+        TAG_SCHEMA => Err(Error::Value(
+            "schema is a first-class acc value; decode it with Spec".into(),
+        )),
         other => Err(Error::Tag(other, "value")),
     }
 }

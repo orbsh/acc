@@ -2,7 +2,7 @@
 
 > **语言：** [English](0004-json-schema-is-an-interchange.md)（主版本） · 中文
 
-**状态：** 已接受（2026-12-21）—— 已落地：`crates/acc/src/json_schema.rs`（`Spec::to_json_schema`、`Spec::from_json_schema`），测试在 `crates/acc/tests/json_schema.rs`；wire 不变（`VERSION` 仍为 5）。
+**状态：** Accepted（2026-12-21）——已落地：`crates/acc/src/json_schema.rs`（`Spec::to_json_schema`、`Spec::from_json_schema`），测试在 `crates/acc/tests/json_schema.rs`；落地时 wire 不变（`VERSION` 为 5；后来 ADR-0006 把 wire 升到 6）。
 
 ## 背景
 
@@ -18,7 +18,7 @@ JSON Schema 和 `Spec` 的差异必须由转换器明文处理而不是掩盖：
 4. **导入只接受文档化的结构子集。** 布尔 `true`、`{}`（或只有注释关键字的对象）→ `dynamic`；`{"type": "null"|"boolean"|"integer"|"number"|"string"}` → 对应标量；`{"type": "array", "items": <schema>}` → `list`；无 `properties` 的 `{"type": "object", "additionalProperties": <schema|true>}` → `map`（`true` 或无 `additionalProperties` → `map dynamic`）；闭合 `additionalProperties`（`false` 或缺省）且带 `properties` 的 `{"type": "object", ...}` → `struct`，`required` 标出非可选字段，`x-acc-order` 给出字段顺序（没有它时退回 properties 对象的迭代顺序——在默认 serde_json map 下按字母排序）。注释关键字（`$schema`、`$id`、`$comment`、`title`、`description`、`examples`、`default`、`readOnly`、`writeOnly`、`deprecated`、`format`）忽略。
 5. **不支持的构造报错，不悄悄丢弃。** 其他任何关键字（包括 `pattern`、`enum`、`const`、`minimum`、`$ref`、`$defs`、`oneOf`/`anyOf`/`allOf`、`prefixItems`/元组 `items`）、数组形式的 union `type`、布尔 `false` schema、同时声明 `properties` 的开放 object（`additionalProperties` 既非 false 也缺省）、无 `items` 的 array、`required` 名字不在 `properties`、非法的 `x-acc-order` 或未知 `x-acc-kind` 全部报错。`Spec` 是结构类型；接受它执行不了的约束等于无声丢信息。
 6. **深度上限同样适用。** 两个方向都执行与线上一致的 `MAX_DEPTH = 64` 嵌套上限（ADR-0002）；`$ref` 递归 schema 仍不可表达。
-7. **wire 不变。** 转换器是 `Spec` 上的纯函数；编码和 `VERSION` 5 不受影响。
+7. **落地时 wire 不变。** 转换器是 `Spec` 上的纯函数，不改任何编码字节（当时 `VERSION` 为 5；后来 ADR-0006 把 wire 升到 6）。
 
 ## 考虑过的替代方案
 

@@ -11,7 +11,7 @@
 
 ## Phase 1 —— 带 schema 的类型化记录（ADR-0002）
 
-- [x] `Spec` 描述符树：`null`/`bool`/`int`/`uint`/`float`/`str`/`dynamic`、`list`、`map`、带命名可选字段的 `struct`；作为通用 acc 值编码解码；深度上限 64；重复字段名拒收。
+- [x] `Spec` 描述符树：`null`/`bool`/`int`/`uint`/`float`/`str`/`dynamic`、`list`、`map`、带命名可选字段的 `struct`；作为带 tag 的紧凑 schema 值编码（ADR-0006），JSON 描述符形态保留为转换/显示；深度上限 64；重复字段名拒收。
 - [x] `TypedRecords { schema, rows }`：线布局 `[schema][行数][行]*`；顶层 schema 必须是 struct；无 tag 的格；每个 struct 覆盖可选字段的 presence 位图；行和嵌套 struct 都是 JSON 对象，解码时缺席的可选键省略。
 - [x] 编码期报错：缺必填字段、未知字段、格类型不对、schema 非法；解码期报错：输入截断、schema 非法。
 - [x] 测试：每种类型的往返、嵌套 struct、struct 的 list/map、可选位图两态、错误用例，以及与 `Records` 在重复行场景下的大小比较（省掉逐格 tag）。
@@ -20,8 +20,8 @@
 ## Phase 2 —— 词表接口（ADR-0003）
 
 - [x] 带作用域的词表：`VocabId`（作用域）、`Vocab`（静态 `from_names` 的 id 为位置 + 1；只追加的 `new` + `intern`；id 从 1 开始，0 非法，永不复用）、`Vocabs` 带外注册表。
-- [x] 消费处声明作用域 id：`encode_value_bytes_with_vocab` / `decode_value_bytes_with_vocab`，`TypedRecords::encode_with_vocab` / `decode_with_vocab`；id 键 map 用 tag 10（`TAG_MAP_VOCAB`）；`VERSION` 4 → 5。
-- [x] 词表只用于 map；struct 和 `Spec` 的字段名留在 schema 头里（没有词表化 schema 形态）。拒绝路径：未知作用域、未知键 id、重复键 id、无词表解 tag 10。
+- [x] 消费处声明作用域 id：`encode_value_bytes_with_vocab` / `decode_value_bytes_with_vocab`，`TypedRecords::encode_with_vocab` / `decode_with_vocab`；id 键 map 用 `TAG_MAP_VOCAB`（v5 为 10，v6 由 ADR-0006 顺移到 11）；`VERSION` 4 → 5。
+- [x] 词表只用于 map；struct 和 `Spec` 的字段名留在 schema 头里（没有词表化 schema 形态）。拒绝路径：未知作用域、未知键 id、重复键 id、无词表解 `TAG_MAP_VOCAB`。
 - [x] 测试锁住内联和 id 两种字节布局、作用域隔离、id 稳定性、嵌套 map、类型化记录的动态格子；缓存字节的调用方指引记录在 ADR-0003。
 
 ## Phase 3 —— schema 互换（ADR-0004）
@@ -36,6 +36,13 @@
 - [x] DevTools wasm 解码器改用本仓库的 acc（fluxen 的 `acc_decoder.wasm` 以 acc v0.3.0 重建，141 500 B）；fluxen 的扩展仍归 fluxen（ADR-0005）。
 - [x] fluxen 已评估对 stamp 参数行用 typed records：保持 `Records`（87 行两字符串字段的批 `TypedRecords` 2 388 B 对 2 516 B——约 5%，类型要从值里推断，且字节与 `Records` 不兼容；fluxen ADR 0037）。
 - [ ] okm 评估 acc 的值层/类型化行作为负载编码；决定由 okm 做。
+
+## Phase 5 —— schema 作为一等带 tag 值（ADR-0006）
+
+- [x] `TAG_SCHEMA = 0` 排值 tag 空间最前；通用值 tag 顺移一位（null 1 … `TAG_MAP_VOCAB` 11）；`VERSION` 5 → 6；通用 `decode_value` / `decode_value_vocab` 拒绝 tag 0。
+- [x] 紧凑 schema 语法：每节点一个 kind 字节（null 0 … struct 9），struct 是字段数 + 名字 + kind/optional 字节（最高位 0x80），直接 `Spec` 编解码、不构造中间 `Value` 树；检查深度 64、重名、≤64 可选字段。两列 schema 58 B → 16 B；87 行批 2 388 → 2 346 B。
+- [x] `Spec::to_value` / `Spec::from_value` 保留为 JSON 描述符转换（显示/JSON Schema 交换），不是线上形态。
+- [x] 测试锁精确 schema 字节（tag 0、kind、optional 位），拒绝缺 tag / 未知 kind / 非法 optional 位，通用 `Value` 拒绝 tag 0；`crates/acc-wasm` 重建、Node golden 更新到 v6。
 
 ## 阶段之外已落地
 

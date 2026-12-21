@@ -11,12 +11,11 @@ const dec = await createDecoderFromBytes(wasm);
 const hex = (s) => Uint8Array.from(Buffer.from(s, "hex"));
 
 // Unframed generic value: {"a":1}.
-const VALUE = hex("090101610302");
+const VALUE = hex("0a0101610402");
 
 // Framed TypedRecords: schema struct {slot: str, price: uint}, rows a/1 and b/2.
 const TYPED = hex(
-  "0509010673747275637408020902046e616d650604736c6f7404747970650603737472" +
-    "0902046e616d65060570726963650474797065060475696e7402016101016202",
+  "0600090204736c6f74050570726963650302016101016202",
 );
 
 {
@@ -55,7 +54,7 @@ const TYPED = hex(
 {
   // Wrong wire version in the frame header.
   const wrong = TYPED.slice();
-  wrong[0] = 4;
+  wrong[0] = 5;
   const reply = dec.decodeTypedRecords(wrong);
   assert.equal(reply.ok, false);
   assert.match(reply.error, /version/i);

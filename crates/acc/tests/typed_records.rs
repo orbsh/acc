@@ -33,7 +33,7 @@ fn encode<T: Encode>(value: &T) -> Vec<u8> {
 }
 
 #[test]
-fn spec_round_trips_through_the_generic_value_layer() {
+fn spec_round_trips_through_the_json_form_and_the_compact_wire_form() {
     let spec = Spec::Struct(vec![
         field("slot", Spec::Str),
         opt_field("price", Spec::Uint),
@@ -59,10 +59,39 @@ fn spec_round_trips_through_the_generic_value_layer() {
     assert_eq!(Spec::from_value(&value).expect("from value"), spec);
 
     let bytes = encode(&spec);
+    assert_eq!(bytes[0], 0, "the schema tag is 0");
     let mut r = acc::Reader::new(&bytes);
     let back = <Spec as acc::Decode>::decode(&mut r).expect("decode schema");
     assert_eq!(back, spec);
     r.finish().expect("no trailing bytes");
+}
+
+#[test]
+fn schema_wire_is_tagged_compact_kinds() {
+    let spec = Spec::Struct(vec![field("slot", Spec::Str), field("price", Spec::Uint)]);
+    let bytes = encode(&spec);
+    assert_eq!(
+        bytes,
+        vec![
+            0x00, 0x09, 0x02, 0x04, b's', b'l', b'o', b't', 0x05, 0x05, b'p', b'r', b'i',
+            b'c', b'e', 0x03,
+        ]
+    );
+
+    let opt_list = Spec::Struct(vec![opt_field("x", Spec::List(Box::new(Spec::Str)))]);
+    assert_eq!(
+        encode(&opt_list),
+        vec![0x00, 0x09, 0x01, 0x01, b'x', 0x80 | 0x07, 0x05]
+    );
+
+    // A schema is a first-class value, not a generic JSON-shaped one: the generic decoder refuses tag 0.
+    let mut r = acc::Reader::new(&bytes);
+    assert!(Value::decode(&mut r).is_err());
+    // Missing schema tag and unknown kind id are refused.
+    for bad in [vec![0x07, 0x05], vec![0x00, 0x7f], vec![0x00, 0x80 | 0x05], vec![0x00, 0x09, 0x01, 0x01, b'x']] {
+        let mut r = acc::Reader::new(&bad);
+        assert!(Spec::decode(&mut r).is_err(), "must refuse {bad:?}");
+    }
 }
 
 #[test]
@@ -198,8 +227,8 @@ fn bad_schemas_and_rows_are_refused() {
     let mut w = Writer::new();
     assert!(not_struct.encode(&mut w).is_err());
 
-    // Unknown type tag in a schema value.
-    let mut r = acc::Reader::new(&[0x06, 0x01, b'x']);
+    // Missing schema tag / unknown kind in a schema value.
+    let mut r = acc::Reader::new(&[0x00, 0x7f]);
     assert!(Spec::decode(&mut r).is_err());
 
     // Duplicate fields.

@@ -1,17 +1,46 @@
 //! Schema-bearing typed records (ADR-0002).
 //!
-//! A batch is `[schema][row count][row]*`. The schema is a `Spec` tree encoded with the generic
-//! value layer (so the schema is acc data too); the top-level schema must be a `struct`. Rows are
-//! JSON objects keyed by field name, written positionally in declaration order with no per-cell
-//! type tag, and every struct carries a presence bitmap over its optional fields.
+//! A batch is `[schema][row count][row]*`. The schema is a `Spec` tree encoded as a first-class
+//! acc value: tag 0 followed by the compact schema grammar (kind bytes, field names, an optional
+//! bit on struct field kinds). Rows are JSON objects keyed by field name, written positionally in
+//! declaration order with no per-cell type tag, and every struct carries a presence bitmap over
+//! its optional fields.
 
 use serde_json::{Map, Number, Value};
 use std::collections::BTreeSet;
 
 use super::{
-    Decode, Encode, Error, Reader, Vocab, VocabId, Vocabs, Writer, decode_value,
+    Decode, Encode, Error, Reader, TAG_SCHEMA, Vocab, VocabId, Vocabs, Writer, decode_value,
     decode_value_vocab, encode_value, encode_value_vocab, read_bits, write_bits,
 };
+
+const KIND_NULL: u8 = 0;
+const KIND_BOOL: u8 = 1;
+const KIND_INT: u8 = 2;
+const KIND_UINT: u8 = 3;
+const KIND_FLOAT: u8 = 4;
+const KIND_STR: u8 = 5;
+const KIND_DYNAMIC: u8 = 6;
+const KIND_LIST: u8 = 7;
+const KIND_MAP: u8 = 8;
+const KIND_STRUCT: u8 = 9;
+/// Bit 7 of a struct field's kind byte marks the field optional; the low 7 bits are the kind id.
+const OPTIONAL_BIT: u8 = 0x80;
+
+fn kind_id(spec: &Spec) -> u8 {
+    match spec {
+        Spec::Null => KIND_NULL,
+        Spec::Bool => KIND_BOOL,
+        Spec::Int => KIND_INT,
+        Spec::Uint => KIND_UINT,
+        Spec::Float => KIND_FLOAT,
+        Spec::Str => KIND_STR,
+        Spec::Dynamic => KIND_DYNAMIC,
+        Spec::List(_) => KIND_LIST,
+        Spec::Map(_) => KIND_MAP,
+        Spec::Struct(_) => KIND_STRUCT,
+    }
+}
 
 /// Maximum nesting depth of a schema tree and of the values that follow it.
 pub const MAX_DEPTH: usize = 64;
@@ -212,15 +241,92 @@ pub(crate) fn check_fields(fields: &[Field]) -> Result<(), Error> {
 
 impl Encode for Spec {
     fn encode(&self, w: &mut Writer) -> Result<(), Error> {
-        let v = self.to_value()?;
-        encode_value(&v, w)
+        w.put_u8(TAG_SCHEMA);
+        write_spec(self, false, w, 1)
     }
 }
 
 impl Decode for Spec {
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
-        let v = decode_value(r)?;
-        Spec::from_value(&v)
+        let tag = r.get_u8()?;
+        if tag != TAG_SCHEMA {
+            return Err(Error::Value(format!(
+                "schema: expected the schema tag {TAG_SCHEMA:#04x}, got {tag:#04x}"
+            )));
+        }
+        decode_schema_spec(r, 1)
+    }
+}
+
+fn write_spec(spec: &Spec, optional: bool, w: &mut Writer, depth: usize) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!("schema: nesting exceeds {MAX_DEPTH}")));
+    }
+    let mut code = kind_id(spec);
+    if optional {
+        code |= OPTIONAL_BIT;
+    }
+    w.put_u8(code);
+    match spec {
+        Spec::List(inner) | Spec::Map(inner) => write_spec(inner, false, w, depth + 1),
+        Spec::Struct(fields) => {
+            check_fields(fields)?;
+            w.put_usize(fields.len());
+            for f in fields {
+                w.put_str(&f.name);
+                write_spec(&f.ty, f.optional, w, depth + 1)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn decode_schema_spec(r: &mut Reader<'_>, depth: usize) -> Result<Spec, Error> {
+    let byte = r.get_u8()?;
+    if byte & OPTIONAL_BIT != 0 {
+        return Err(Error::Value(
+            "schema: the optional flag is only valid on a struct field".into(),
+        ));
+    }
+    decode_schema_kind(byte & !OPTIONAL_BIT, r, depth)
+}
+
+fn decode_schema_field_spec(r: &mut Reader<'_>, depth: usize) -> Result<(Spec, bool), Error> {
+    let byte = r.get_u8()?;
+    let optional = byte & OPTIONAL_BIT != 0;
+    Ok((
+        decode_schema_kind(byte & !OPTIONAL_BIT, r, depth)?,
+        optional,
+    ))
+}
+
+fn decode_schema_kind(kind: u8, r: &mut Reader<'_>, depth: usize) -> Result<Spec, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!("schema: nesting exceeds {MAX_DEPTH}")));
+    }
+    match kind {
+        KIND_NULL => Ok(Spec::Null),
+        KIND_BOOL => Ok(Spec::Bool),
+        KIND_INT => Ok(Spec::Int),
+        KIND_UINT => Ok(Spec::Uint),
+        KIND_FLOAT => Ok(Spec::Float),
+        KIND_STR => Ok(Spec::Str),
+        KIND_DYNAMIC => Ok(Spec::Dynamic),
+        KIND_LIST => Ok(Spec::List(Box::new(decode_schema_spec(r, depth + 1)?))),
+        KIND_MAP => Ok(Spec::Map(Box::new(decode_schema_spec(r, depth + 1)?))),
+        KIND_STRUCT => {
+            let count = r.get_usize()?;
+            let mut fields = Vec::with_capacity(count.min(r.remaining()));
+            for _ in 0..count {
+                let name = r.get_str()?;
+                let (ty, optional) = decode_schema_field_spec(r, depth + 1)?;
+                fields.push(Field { name, ty, optional });
+            }
+            check_fields(&fields)?;
+            Ok(Spec::Struct(fields))
+        }
+        other => Err(Error::Value(format!("schema: unknown kind id {other}"))),
     }
 }
 

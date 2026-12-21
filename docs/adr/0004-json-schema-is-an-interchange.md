@@ -2,7 +2,7 @@
 
 > **Languages:** English (primary) · [中文](0004-json-schema-is-an-interchange.zh-CN.md)
 
-**Status:** Accepted (2026-12-21) — landed: `crates/acc/src/json_schema.rs` (`Spec::to_json_schema`, `Spec::from_json_schema`), tests in `crates/acc/tests/json_schema.rs`; no wire change (`VERSION` stays 5).
+**Status:** Accepted (2026-12-21) — landed: `crates/acc/src/json_schema.rs` (`Spec::to_json_schema`, `Spec::from_json_schema`), tests in `crates/acc/tests/json_schema.rs`; no wire change when it landed (`VERSION` was 5; ADR-0006 later moved the wire to 6).
 
 ## Context
 
@@ -18,7 +18,7 @@ JSON Schema differs from `Spec` in ways a converter must state rather than paper
 4. **Import accepts the documented structural subset.** Boolean `true`, `{}` (or an object with only annotations) → `dynamic`; `{"type": "null"|"boolean"|"integer"|"number"|"string"}` → the corresponding scalar; `{"type": "array", "items": <schema>}` → `list`; `{"type": "object", "additionalProperties": <schema|true>}` with no `properties` → `map` (`true` or missing `additionalProperties` → `map dynamic`); `{"type": "object", "properties": {...}}` with closed additional properties (`false` or absent) → `struct`, with `required` marking the non-optional fields and `x-acc-order` giving field order (without it, the properties object's iteration order is the fallback — alphabetically sorted under serde_json's default map). Annotation keywords (`$schema`, `$id`, `$comment`, `title`, `description`, `examples`, `default`, `readOnly`, `writeOnly`, `deprecated`, `format`) are ignored.
 5. **Unsupported constructs are errors, not silent drops.** Any other keyword (including `pattern`, `enum`, `const`, `minimum`, `$ref`, `$defs`, `oneOf`/`anyOf`/`allOf`, `prefixItems`/tuple `items`), a union `type` array, the boolean `false` schema, an open object that also declares `properties` (`additionalProperties` neither `false` nor absent), an array without `items`, a required name absent from `properties`, a malformed `x-acc-order` or unknown `x-acc-kind` all return an error. `Spec` is structural typing; accepting a constraint it cannot enforce would lose information silently.
 6. **Depth cap applies.** Conversion enforces the same `MAX_DEPTH = 64` nesting limit as the wire (ADR-0002) in both directions; recursive schemas via `$ref` remain unrepresentable.
-7. **No wire change.** The converter is a pure function on `Spec`; encodings and `VERSION` 5 are untouched.
+7. **No wire change at landing.** The converter is a pure function on `Spec`; it changed no encoding bytes (`VERSION` was 5 then; ADR-0006 later moved the wire to 6).
 
 ## Alternatives considered
 

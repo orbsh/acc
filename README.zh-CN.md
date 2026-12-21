@@ -6,22 +6,22 @@ acc 是一个 schema 驱动的二进制线格式。名字来自 aggregate（聚�
 
 ## 主卖点：schema 就是 acc
 
-schema 不是外部 IDL，也不是第二种线格式：它是用 acc 自己写出的值——一棵由通用值层组成的嵌套树（`str`、`uint`、`{"struct": [...]}`、`{"list": ...}`、`{"map": ...}`）。它能和数据一样任意嵌套（struct 套 struct、struct 的 list、struct 的 map），随数据一起传输，可以比较、求哈希，并且用和数据同一个解码器读取。带类型的记录批完全自描述：自己携带 schema，解码前不需要注册任何东西，也没有一条独立的 schema 信道需要同步。自描述层还配了一个通用 wasm 解码器（`crates/acc-wasm`），不依赖任何词表就能解码值字节和类型化记录批。JSON Schema 只是这棵树的一种交换表示。
+schema 不是外部 IDL，也不是第二种线格式：它是带 tag 0（`TAG_SCHEMA`）的一等 acc 值，后面跟它自己的紧凑 schema 语法——每个节点一个 kind 字节（struct、list、map、标量），struct 带字段名和 optional 位，嵌套深度跟着数据走。它随数据一起传输，可以比较、求哈希，用同一套 `Reader`/`Writer` 读写，并且能和数据一样任意嵌套（struct 套 struct、struct 的 list、struct 的 map）。带类型的记录批完全自描述：自己携带 schema，解码前不需要注册任何东西，也没有一条独立的 schema 信道需要同步。`Spec::to_value` / `Spec::from_value` 产出的 JSON 形状描述符树只是显示和交换形态，不是线上形态。自描述层还配了一个通用 wasm 解码器（`crates/acc-wasm`），不依赖任何词表就能解码值字节和类型化记录批。JSON Schema 只是这棵树的一种交换表示。
 
 ## 层次
 
 - **声明值（declared values）**：闭合类型按 schema 编码字段：可选字段用 presence 位图，位置化的值按声明顺序写入，没有字段名、没有类型字节、没有帧长度。`AccWire` 为 Rust 类型生成编解码。
 - **通用值层（the generic value layer）**：任意 JSON 形状的值（null、bool、int、uint、float、string、array、map）带一个单字节类型 tag，然后是负载。这是无 schema 的逃生口。
 - **Records**：通用层里的同构记录数组：字段名写一次，然后每行一个带 tag 的值列表。自描述，不需要外部 schema。
-- **Typed records**：带 schema 的记录批：类型描述符随批一起传输，所以每格不用带类型 tag；可选字段用每行的 presence 位图；嵌套结构、列表、map 递归处理。
+- **Typed records**：带 schema 的记录批：类型描述符作为带 tag 的 schema 值（tag 0 + 紧凑 schema 语法）随批一起传输，所以每格不用带类型 tag；可选字段用每行的 presence 位图；嵌套结构、列表、map 递归处理。
 
-带帧的消息是一个版本字节（`VERSION`，当前为 5）加编码后的值。无符号整数用 LEB128 varint，有符号整数用 zigzag varint；非最小 varint 拒收。
+带帧的消息是一个版本字节（`VERSION`，当前为 6）加编码后的值。值 tag 0 是 schema 值；通用值层的 tag 从 1 开始。无符号整数用 LEB128 varint，有符号整数用 zigzag varint；非最小 varint 拒收。
 
 ## 想法
 
 这些是格式围绕的性质；第一条是其余各条的根。
 
-1. **schema 本身用 acc 写，而且可以嵌套。** 类型描述符是一棵通用值层的树，所以 schema 和数据一样自描述：不需要外部 IDL，不需要第二种线格式来表示类型，解码前也不需要查 schema 注册表。嵌套不是特例——struct 套 struct、struct 的 list、struct 的 map 都是这棵树上普通节点——同一棵树还承担比较、求哈希、转 JSON Schema 和随批头传输。
+1. **schema 本身用 acc 写，tag 排在最前面，而且可以嵌套。** tag 0 是一等 schema 值，带自己的紧凑语法，所以 schema 和数据共用同一个 `Reader`/`Writer` 和同一种带版本的格式：不需要外部 IDL，不需要第二种线格式来表示类型，解码前也不需要查 schema 注册表。嵌套不是特例——struct 套 struct、struct 的 list、struct 的 map 都是这棵 schema 树上普通节点——同一棵树还承担比较、求哈希、转 JSON Schema 和随批头传输。schema 的 JSON 形状 map 形态（`Spec::to_value`）只用于显示和交换。
 
 2. **声明值不带字段 id。** protobuf 为每个在场字段付一个字段 tag，换来 schema 演进和跳过未知字段的能力。两端已经共享闭合 schema 时，这个 id 就是纯开销：acc 的声明值是位置化的，只有一个 presence 位图，没有逐字段 tag。
 

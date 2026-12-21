@@ -15,9 +15,9 @@
 1. **词表是调用方拥有的带作用域的表。** 每张表有一个 `VocabId`（它的作用域）；id 在作用域内局部有效，从 1 开始，0 永远不是合法的键 id。表从不写进编码值；使用方把表放在带外的 `Vocabs` 注册表里。用错或缺失作用域是调用方的错：未知的作用域 id 让调用失败，作用域不认识的 id 让解码失败。
 2. **两种表形态共用一个类型。** 静态表（`Vocab::from_names`）把 id 固定为位置 + 1 并拒收重复名字；动态表（`Vocab::new` + `intern`）在写者第一次见到名字时分配下一个 id，id 从不复用或重排，分配顺序由单写者决定。两者都提供 `id_of` / `name` / `intern`。
 3. **消费处声明词表 id。** 编码/解码入口接收注册表和作用域 id：`encode_value_bytes_with_vocab(value, vocabs, id)` / `decode_value_bytes_with_vocab(bytes, vocabs, id)`，类型化批里的动态格子用 `TypedRecords::encode_with_vocab` / `decode_with_vocab`。线上既不带表也不带作用域 id；同一份 id 键字节换一个作用域解码，就会解析成那个作用域的名字。作用域配对是调用方的契约。
-4. **词表用于 map，结构用 structs。** 只有通用值层的 map 把键编码成 id，线上是 tag 10（`TAG_MAP_VOCAB`）：一个 count，然后 `[键 id varint][通用值]*`。类型化 schema 和 struct 把字段名留在 schema 头里、每批一次；不存在 `Spec` 字段名的词表形态，`Spec::Map` 的键仍是字符串。没有词表作用域的 `decode_value` 遇到 tag 10 会以明确的错误拒绝。
+4. **词表用于 map，结构用 structs。** 只有通用值层的 map 把键编码成 id，线上是 `TAG_MAP_VOCAB`（v6 为 11，v5 为 10——ADR-0006 把通用 tag 顺移了一位）：一个 count，然后 `[键 id varint][通用值]*`。类型化 schema 和 struct 把字段名留在 schema 头里、每批一次；不存在 `Spec` 字段名的词表形态，`Spec::Map` 的键仍是字符串。没有词表作用域的 `decode_value` 遇到 `TAG_MAP_VOCAB` 会以明确的错误拒绝。
 5. **嵌套 map 共用作用域。** 带词表编码的值会递归：数组、嵌套 map、map 里的值都按声明的作用域 intern/解析。在有作用域的解码下，内联名字 map（`TAG_MAP`）在同一个值里仍然合法；它下面的嵌套值也按作用域解码。一个 map 里重复的键 id 拒收。
-6. **wire 版本 5。** 新增一个值层 tag 改变了格式词表，所以 `VERSION` 从 4 升到 5；其余已有编码逐字节不变。v4 解码器会在版本字节处拒绝 v5 帧。
+6. **wire 版本 5，后来 6。** 新增一个值层 tag 把 `VERSION` 从 4 升到 5；后来 ADR-0006 顺移了通用值 tag（这个 tag 现在是 `TAG_MAP_VOCAB` = 11）并把格式升到 `VERSION` 6。通用值层除了 tag 字节顺移一位之外，其他编码逐字节不变；v4 解码器在版本字节处拒绝 v5 帧，v5 解码器拒绝 v6 帧。
 7. **缓存的字节带上作用域的状态。** 用动态作用域编码的字节依赖编码时的表快照。任何持久化或缓存这些字节的地方必须同时存词表快照或版本，或者改用静态作用域。动态作用域的生命周期归其拥有者：okm 的存在存储里；fluxen 的连接级表只在该连接有效。
 8. **这正是 acc 能作为 okm 负载候选的原因。** okm 的键、有序整数和 slot 布局保持不变；它的每表词典可以充当 acc 编码的值和类型化行的词表提供方（也就是 okm 的 `docs/ideas/typed-rows-and-presence-bitmap.md` 里记录的中项）。
 
