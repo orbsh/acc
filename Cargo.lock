@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "acc_derive",
  "serde",
@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "acc_derive"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "proc-macro2",
  "quote",
