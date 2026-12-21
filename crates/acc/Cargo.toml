@@ -1,0 +1,16 @@
+[package]
+name = "acc"
+version = "0.7.5"
+edition = "2024"
+description = "The schema-driven binary wire format: declared values, a generic value layer, and struct-array records."
+
+[dependencies]
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+acc_derive = { path = "../acc_derive" }
+serde = { version = "1.0.228", features = ["derive"] }
+
+[lints]
+workspace = true

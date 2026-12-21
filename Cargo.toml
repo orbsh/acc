@@ -1,11 +1,23 @@
-[package]
-name = "acc"
-version = "0.7.5"
-edition = "2024"
+[workspace]
+resolver = "3"
+members = [
+  "crates/acc",
+  "crates/acc_derive",
+]
 
-[dependencies]
-serde_json.workspace = true
+[workspace.dependencies]
+proc-macro2 = { version = "1.0.106", features = ["span-locations"] }
+quote = "1.0.45"
+serde_json = "1.0.149"
+syn = { version = "2.0.117", features = ["extra-traits", "full"] }
 thiserror = "2.0.18"
 
-[lints]
-workspace = true
+[workspace.lints.clippy]
+# A fallible step returns `Result`, an absent value returns `Option`, and neither
+# is short-circuited by a panic. deny (not forbid) so a genuinely impossible state
+# can carry a narrow, commented allow.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unwrap_in_result = "deny"
+panic_in_result_fn = "deny"
