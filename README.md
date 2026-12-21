@@ -17,6 +17,8 @@ The schema is not an external IDL and not a second wire format: it is a first-cl
 
 A framed message is one version byte (`VERSION`, currently 9) followed by the encoded value. Value tag 0 is the schema value (schema kind 10 is a schema-vocabulary reference); the generic value layer tags start at 1 (`TAG_BYTES = 8` is a length-prefixed raw byte string; in JSON it appears as `acc:bytes:<base64>`). Maps keep insertion order. Schema kind 11 is transparent bytes (`Spec::Bytes`, optional fixed width). Unsigned integers use one prefix-monotonic varint (width from the first byte's leading 1-bits, big-endian payload, so byte order equals value order) and signed integers are zigzag varints over the same layout; non-minimal varint widths are refused.
 
+Byte-level layout notes (the two byte spaces, the schema tree and its definition forms, tag-free cells, `Dynamic` and the vocabulary-keyed map surface, plus the comparison with the retired okm nTLV) are in [docs/internals/value-codec.md](docs/internals/value-codec.md).
+
 ## Ideas
 
 These are the properties the format is built around; the first is the one the rest follow from.
