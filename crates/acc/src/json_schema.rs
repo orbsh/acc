@@ -69,6 +69,16 @@ fn schema_of(spec: &Spec, depth: usize) -> Result<Value, Error> {
         ]),
         Spec::Float => object(vec![("type", Value::String("number".into()))]),
         Spec::Str => object(vec![("type", Value::String("string".into()))]),
+        Spec::Bytes(width) => {
+            let mut entries = vec![
+                ("type", Value::String("string".into())),
+                ("x-acc-kind", Value::String("bytes".into())),
+            ];
+            if let Some(n) = width {
+                entries.push(("x-acc-len", Value::Number((*n as u64).into())));
+            }
+            object(entries)
+        }
         Spec::Dynamic => Value::Bool(true),
         Spec::List(inner) => object(vec![
             ("type", Value::String("array".into())),
@@ -122,7 +132,13 @@ fn spec_from_schema(schema: &Value, depth: usize) -> Result<Spec, Error> {
 fn is_structural(key: &str) -> bool {
     matches!(
         key,
-        "properties" | "required" | "additionalProperties" | "items" | "x-acc-order" | "x-acc-kind"
+        "properties"
+            | "required"
+            | "additionalProperties"
+            | "items"
+            | "x-acc-order"
+            | "x-acc-kind"
+            | "x-acc-len"
     )
 }
 
@@ -151,6 +167,7 @@ fn check_allowed_keys(map: &Map<String, Value>) -> Result<(), Error> {
                 | "items"
                 | "x-acc-order"
                 | "x-acc-kind"
+                | "x-acc-len"
         ) {
             return Err(unsupported(k));
         }
@@ -198,8 +215,34 @@ fn spec_from_object(map: &Map<String, Value>, depth: usize) -> Result<Spec, Erro
             Ok(Spec::Float)
         }
         "string" => {
-            check_keys(map, &[])?;
-            Ok(Spec::Str)
+            check_keys(map, &["x-acc-kind", "x-acc-len"])?;
+            match map.get("x-acc-kind").and_then(Value::as_str) {
+                None | Some("str") => {
+                    if map.contains_key("x-acc-len") {
+                        return Err(Error::Value(
+                            "json schema: x-acc-len is only valid with x-acc-kind bytes".into(),
+                        ));
+                    }
+                    Ok(Spec::Str)
+                }
+                Some("bytes") => {
+                    let width = match map.get("x-acc-len") {
+                        None => None,
+                        Some(v) => {
+                            let n = v.as_u64().ok_or_else(|| {
+                                Error::Value("json schema: x-acc-len must be an unsigned integer".into())
+                            })?;
+                            Some(usize::try_from(n).map_err(|_| {
+                                Error::Value("json schema: x-acc-len overflows usize".into())
+                            })?)
+                        }
+                    };
+                    Ok(Spec::Bytes(width))
+                }
+                Some(other) => Err(Error::Value(format!(
+                    "json schema: unknown x-acc-kind {other:?}"
+                ))),
+            }
         }
         "array" => {
             check_keys(map, &["items"])?;

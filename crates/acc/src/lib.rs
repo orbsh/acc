@@ -45,12 +45,12 @@ mod schema_vocab;
 mod typed;
 mod vocab;
 pub use schema_vocab::{SchemaVocab, SchemaVocabs};
-pub use typed::{Field, MAX_DEPTH, Spec, TypedRecords};
+pub use typed::{Field, MAX_DEPTH, Spec, TypedRecords, decode_with_spec, encode_with_spec};
 pub use vocab::{Vocab, VocabId, Vocabs};
 
 /// Wire format version: the first byte of every framed message (frames and uplink outflows).
 /// v7 adds schema references (schema kind 10) resolved through a caller-owned [`SchemaVocab`].
-pub const VERSION: u8 = 7;
+pub const VERSION: u8 = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -484,6 +484,87 @@ const TAG_UINT: u8 = 5;
 const TAG_FLOAT: u8 = 6;
 const TAG_STR: u8 = 7;
 const TAG_BYTES: u8 = 8;
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn base64_decode(text: &str) -> Result<Vec<u8>, Error> {
+    fn val(c: u8) -> Option<u8> {
+        match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let raw = text.as_bytes();
+    if raw.len() % 4 != 0 {
+        return Err(Error::Value("acc: base64 length is not a multiple of 4".into()));
+    }
+    let mut out = Vec::with_capacity(raw.len() / 4 * 3);
+    for (index, chunk) in raw.chunks(4).enumerate() {
+        let last = index + 1 == raw.len() / 4;
+        let pad = chunk.iter().filter(|&&c| c == b'=').count();
+        if pad > 0 && (!last || pad > 2) {
+            return Err(Error::Value("acc: invalid base64 padding".into()));
+        }
+        let a = val(chunk[0])
+            .ok_or_else(|| Error::Value("acc: invalid base64 character".into()))? as u32;
+        let b = val(chunk[1])
+            .ok_or_else(|| Error::Value("acc: invalid base64 character".into()))? as u32;
+        let c = if chunk[2] == b'=' {
+            0
+        } else {
+            val(chunk[2]).ok_or_else(|| Error::Value("acc: invalid base64 character".into()))? as u32
+        };
+        let d = if chunk[3] == b'=' {
+            0
+        } else {
+            val(chunk[3]).ok_or_else(|| Error::Value("acc: invalid base64 character".into()))? as u32
+        };
+        if chunk[2] == b'=' && chunk[3] != b'=' {
+            return Err(Error::Value("acc: invalid base64 padding".into()));
+        }
+        let n = (a << 18) | (b << 12) | (c << 6) | d;
+        out.push((n >> 16) as u8);
+        if pad < 2 {
+            out.push((n >> 8) as u8);
+        }
+        if pad < 1 {
+            out.push(n as u8);
+        }
+    }
+    Ok(out)
+}
+
+fn encode_bytes_json(bytes: &[u8], w: &mut Writer) {
+    w.put_u8(TAG_BYTES);
+    w.put_usize(bytes.len());
+    w.put_raw(bytes);
+}
 const TAG_ARRAY: u8 = 9;
 const TAG_MAP: u8 = 10;
 /// A map whose keys are vocabulary ids (ADR-0003): count, then `[key id varint][value]*`.
@@ -509,8 +590,13 @@ fn encode_value(v: &Value, w: &mut Writer) -> Result<(), Error> {
             }
         }
         Value::String(s) => {
-            w.put_u8(TAG_STR);
-            w.put_str(s);
+            if let Some(encoded) = s.strip_prefix("acc:bytes:") {
+                let bytes = base64_decode(encoded)?;
+                encode_bytes_json(&bytes, w);
+            } else {
+                w.put_u8(TAG_STR);
+                w.put_str(s);
+            }
         }
         Value::Array(items) => {
             w.put_u8(TAG_ARRAY);
@@ -548,11 +634,8 @@ fn decode_value(r: &mut Reader<'_>) -> Result<Value, Error> {
         TAG_STR => Ok(Value::String(r.get_str()?)),
         TAG_BYTES => {
             let len = r.get_usize()?;
-            let _ = r.get_slice(len)?;
-            Err(Error::Tag(
-                tag,
-                "bytes are reserved and not emitted by json values",
-            ))
+            let bytes = r.get_slice(len)?;
+            Ok(Value::String(format!("acc:bytes:{}", base64_encode(bytes))))
         }
         TAG_ARRAY => {
             let len = r.get_usize()?;
@@ -606,8 +689,13 @@ fn encode_value_vocab(value: &Value, vocab: &mut Vocab, w: &mut Writer) -> Resul
             }
         }
         Value::String(s) => {
-            w.put_u8(TAG_STR);
-            w.put_str(s);
+            if let Some(encoded) = s.strip_prefix("acc:bytes:") {
+                let bytes = base64_decode(encoded)?;
+                encode_bytes_json(&bytes, w);
+            } else {
+                w.put_u8(TAG_STR);
+                w.put_str(s);
+            }
         }
         Value::Array(items) => {
             w.put_u8(TAG_ARRAY);
@@ -648,11 +736,8 @@ fn decode_value_vocab(r: &mut Reader<'_>, vocab: &Vocab) -> Result<Value, Error>
         TAG_STR => Ok(Value::String(r.get_str()?)),
         TAG_BYTES => {
             let len = r.get_usize()?;
-            let _ = r.get_slice(len)?;
-            Err(Error::Tag(
-                tag,
-                "bytes are reserved and not emitted by json values",
-            ))
+            let bytes = r.get_slice(len)?;
+            Ok(Value::String(format!("acc:bytes:{}", base64_encode(bytes))))
         }
         TAG_ARRAY => {
             let len = r.get_usize()?;

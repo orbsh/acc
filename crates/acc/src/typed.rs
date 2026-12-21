@@ -28,6 +28,9 @@ const KIND_MAP: u8 = 8;
 const KIND_STRUCT: u8 = 9;
 /// A reference to a schema in the declared schema vocabulary: a varint id follows (ADR-0007).
 const KIND_REF: u8 = 10;
+/// Transparent bytes: schema carries a width code (`0` variable-length with a length prefix,
+/// `n+1` fixed `n` bytes with no prefix). acc never interprets the content.
+const KIND_BYTES: u8 = 11;
 /// Bit 7 of a struct field's kind byte marks the field optional; the low 7 bits are the kind id.
 const OPTIONAL_BIT: u8 = 0x80;
 
@@ -43,6 +46,7 @@ fn kind_id(spec: &Spec) -> u8 {
         Spec::List(_) => KIND_LIST,
         Spec::Map(_) => KIND_MAP,
         Spec::Struct(_) => KIND_STRUCT,
+        Spec::Bytes(_) => KIND_BYTES,
     }
 }
 
@@ -74,6 +78,10 @@ pub enum Spec {
     Float,
     /// Length varint plus UTF-8 bytes.
     Str,
+    /// Transparent bytes. `None` = variable length (varint prefix + bytes); `Some(n)` = fixed
+    /// `n` bytes at the position the schema gives, with no prefix. acc does not interpret content;
+    /// the consumer owns the type. JSON cells hold standard base64.
+    Bytes(Option<usize>),
     /// The generic value layer, type tag included.
     Dynamic,
     List(Box<Spec>),
@@ -99,6 +107,12 @@ impl Spec {
             Spec::Uint => Value::String("uint".into()),
             Spec::Float => Value::String("float".into()),
             Spec::Str => Value::String("str".into()),
+            Spec::Bytes(None) => Value::String("bytes".into()),
+            Spec::Bytes(Some(n)) => {
+                let mut m = Map::new();
+                m.insert("bytes".into(), Value::Number(Number::from(*n as u64)));
+                Value::Object(m)
+            }
             Spec::Dynamic => Value::String("dyn".into()),
             Spec::List(inner) => {
                 let mut m = Map::new();
@@ -146,6 +160,7 @@ impl Spec {
                 "uint" => Ok(Spec::Uint),
                 "float" => Ok(Spec::Float),
                 "str" => Ok(Spec::Str),
+                "bytes" => Ok(Spec::Bytes(None)),
                 "dyn" => Ok(Spec::Dynamic),
                 other => Err(Error::Value(format!("schema: unknown type {other:?}"))),
             },
@@ -161,6 +176,14 @@ impl Spec {
                 match kind.as_str() {
                     "list" => Ok(Spec::List(Box::new(Spec::from_value_at(body, depth + 1)?))),
                     "map" => Ok(Spec::Map(Box::new(Spec::from_value_at(body, depth + 1)?))),
+                    "bytes" => {
+                        let n = body.as_u64().ok_or_else(|| {
+                            Error::Value("schema: \"bytes\" width must be an unsigned integer".into())
+                        })?;
+                        Ok(Spec::Bytes(Some(usize::try_from(n).map_err(|_| {
+                            Error::Value("schema: bytes width overflows usize".into())
+                        })?)))
+                    }
                     "struct" => {
                         let arr = body.as_array().ok_or_else(|| {
                             Error::Value("schema: \"struct\" must be an array of fields".into())
@@ -370,6 +393,17 @@ fn write_spec(
     }
     w.put_u8(code);
     match spec {
+        Spec::Bytes(width) => {
+            let code = match width {
+                None => 0u64,
+                Some(n) => u64::try_from(*n)
+                    .ok()
+                    .and_then(|x| x.checked_add(1))
+                    .ok_or_else(|| Error::Value("schema: bytes width overflows u64".into()))?,
+            };
+            w.put_varint(code);
+            Ok(())
+        }
         Spec::List(inner) | Spec::Map(inner) => {
             write_spec(inner, false, w, depth + 1, schemas, true)
         }
@@ -440,6 +474,17 @@ fn decode_schema_kind(
             depth + 1,
             schemas,
         )?))),
+        KIND_BYTES => {
+            let code = r.get_varint()?;
+            let width = if code == 0 {
+                None
+            } else {
+                Some(usize::try_from(code - 1).map_err(|_| {
+                    Error::Value("schema: bytes width overflows usize".into())
+                })?)
+            };
+            Ok(Spec::Bytes(width))
+        }
         KIND_STRUCT => {
             let count = r.get_usize()?;
             let mut fields = Vec::with_capacity(count.min(r.remaining()));
@@ -592,6 +637,32 @@ impl TypedRecords {
     }
 }
 
+/// Encode one value against a caller-supplied schema, with no schema bytes in the output. This is
+/// the out-of-band row path (okm stores the schema in its metadata face and writes rows per entry).
+/// `vocab` is the map-key vocabulary scope for `Dynamic` cells; its names must match on decode.
+pub fn encode_with_spec(
+    spec: &Spec,
+    value: &Value,
+    vocab: Option<&mut Vocab>,
+) -> Result<Vec<u8>, Error> {
+    let mut w = Writer::new();
+    let mut scope = vocab;
+    encode_spec(spec, value, &mut w, 1, &mut scope)?;
+    Ok(w.into_vec())
+}
+
+/// Decode one value against a caller-supplied schema (the inverse of [`encode_with_spec`]).
+pub fn decode_with_spec(
+    spec: &Spec,
+    bytes: &[u8],
+    vocab: Option<&Vocab>,
+) -> Result<Value, Error> {
+    let mut r = Reader::new(bytes);
+    let value = decode_spec(spec, &mut r, 1, vocab)?;
+    r.finish()?;
+    Ok(value)
+}
+
 impl Decode for TypedRecords {
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         let schema = Spec::decode(r)?;
@@ -729,6 +800,27 @@ fn encode_spec(
             }
             None => Err(type_error("a string", value)),
         },
+        Spec::Bytes(width) => {
+            let Some(text) = value.as_str() else {
+                return Err(type_error("a base64 string for bytes", value));
+            };
+            let bytes = super::base64_decode(text)?;
+            match width {
+                Some(n) if bytes.len() != *n => Err(Error::Value(format!(
+                    "typed records: bytes field needs {n} byte(s), got {}",
+                    bytes.len()
+                ))),
+                Some(_) => {
+                    w.put_raw(&bytes);
+                    Ok(())
+                }
+                None => {
+                    w.put_usize(bytes.len());
+                    w.put_raw(&bytes);
+                    Ok(())
+                }
+            }
+        }
         Spec::Dynamic => match vocab.as_deref_mut() {
             Some(v) => encode_value_vocab(value, v, w),
             None => encode_value(value, w),
@@ -821,6 +913,16 @@ fn decode_spec(
                 .ok_or_else(|| Error::Value("typed records: non-finite float".into()))
         }
         Spec::Str => Ok(Value::String(r.get_str()?)),
+        Spec::Bytes(width) => {
+            let raw = match width {
+                Some(n) => r.get_slice(*n)?,
+                None => {
+                    let n = r.get_usize()?;
+                    r.get_slice(n)?
+                }
+            };
+            Ok(Value::String(super::base64_encode(raw)))
+        }
         Spec::Dynamic => match vocab {
             Some(v) => decode_value_vocab(r, v),
             None => decode_value(r),

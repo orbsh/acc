@@ -125,9 +125,10 @@ fn without_x_acc_order_properties_order_is_the_fallback() {
     let Spec::Struct(fields) = Spec::from_json_schema(&schema).expect("import") else {
         panic!("expected struct");
     };
-    // serde_json's default object is a BTreeMap, so the fallback order is sorted by name.
+    // JSON object order is the fallback: with `serde_json` preserve_order enabled
+    // the properties map keeps the order the JSON document wrote.
     let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(names, ["a", "b"]);
+    assert_eq!(names, ["b", "a"]);
 }
 
 #[test]
