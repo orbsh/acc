@@ -2,7 +2,7 @@
 
 > **语言：** [English](0012-per-entry-map-key-form.md)（主版本） · 中文
 
-**状态：** Proposed（2026-12-21）——设计已在讨论中确定；实现待做（`VERSION` 9 → 10）。取代 ADR-0003 的 map 级模式分裂（决策 4、5 的 tag 分家），退役 `TAG_MAP_VOCAB`。
+**状态：** Proposed（2026-12-21）——设计已在讨论中确定；实现待做（`VERSION` 9 → 10）。取代 ADR-0003 的 map 级模式分裂（决策 4、5 的 tag 分家），退役 `TAG_MAP_VOCAB`。通用值头字节与容器框法（不再带 count，由载荷长度定界）归 ADR-0013；下面的键语法不变。
 
 ## 背景
 
@@ -10,7 +10,7 @@ ADR-0003 把词表做成了 map 级模式：一个 tag 表示整个 map 的键�
 
 ## 决策
 
-1. **一个 map tag；键自带形态。** 通用值层只有一个 map tag（`TAG_MAP = 10`）。map = `count varint` + 若干条目；每条是键后跟一个通用带 tag 值。键是一个 varint，含义为：
+1. **一个 map tag；键自带形态。** 通用值层只有一个 map tag（`TAG_MAP = 10`）。map 的载荷就是它的条目，按 ADR-0013 以长度定界（不带 count）；每条是键后跟一个通用值（头字节按 ADR-0013）。键是一个 varint，含义为：
    - `0`：后跟内联字符串——`length varint + UTF-8 字节`。`0` 不是合法的词表 id（id 从 1 起），所以这个转义不花额外空间。
    - `n ≥ 1`：当前作用域的词表 id `n`。
    `TAG_MAP_VOCAB = 11` 退役；tag 11 空出。`VERSION` 9 → 10。条目保持插入顺序，同一个 map 可以自由混用两种键形态。

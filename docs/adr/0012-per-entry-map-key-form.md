@@ -2,7 +2,7 @@
 
 > **Languages:** English (primary) · [中文](0012-per-entry-map-key-form.zh-CN.md)
 
-**Status:** Proposed (2026-12-21) — design agreed in discussion; implementation pending (`VERSION` 9 → 10). Supersedes the map-level mode split of ADR-0003 (decisions 4 and 5's tag split) and retires `TAG_MAP_VOCAB`.
+**Status:** Proposed (2026-12-21) — design agreed in discussion; implementation pending (`VERSION` 9 → 10). Supersedes the map-level mode split of ADR-0003 (decisions 4 and 5's tag split) and retires `TAG_MAP_VOCAB`. The generic value head byte and container framing (no count; payload length delimits) are ADR-0013's; the key grammar below is unchanged.
 
 ## Context
 
@@ -10,7 +10,7 @@ ADR-0003 made the vocabulary a map-level mode: one tag says every key in the map
 
 ## Decision
 
-1. **One map tag; the key carries its form.** The generic value layer has a single map tag (`TAG_MAP = 10`). A map is `count varint` then entries; each entry is a key followed by a generic tagged value. The key is a varint whose meaning is:
+1. **One map tag; the key carries its form.** The generic value layer has a single map tag (`TAG_MAP = 10`). A map's payload is its entries, length-delimited per ADR-0013 (no count); each entry is a key followed by a generic value (head byte per ADR-0013). The key is a varint whose meaning is:
    - `0`: an inline string follows — `length varint + UTF-8 bytes`. `0` is not a valid vocabulary id (ids start at 1), so the escape is free.
    - `n ≥ 1`: vocabulary id `n` in the active scope.
    `TAG_MAP_VOCAB = 11` is retired; tag 11 becomes free. `VERSION` 9 → 10. Entries keep insertion order, and one map may mix both key forms freely.

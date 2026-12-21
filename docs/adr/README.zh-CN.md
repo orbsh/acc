@@ -14,3 +14,4 @@
 - [0010 — 动态值既可以做字段也可以做根](0010-dynamic-values-as-fields-and-roots.zh-CN.md)
 - [0011 — 一种无符号 varint：前缀单调，字节序等于值序](0011-one-prefix-monotonic-varint.zh-CN.md)
 - [0012 — map 键自带形态：词表 id 或内联字符串](0012-per-entry-map-key-form.zh-CN.md)
+- [0013 — 通用值头字节携带载荷长度](0013-generic-value-head-carries-length.zh-CN.md)

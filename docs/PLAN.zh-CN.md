@@ -66,12 +66,20 @@
 
 ## Phase 9 —— 逐条目的 map 键形态：词表 id 或内联字符串（ADR-0012）
 
-- [ ] 一个 map tag（`TAG_MAP = 10`）：`count` + 条目；每个键是一个 varint，`0` 引出内联字符串（`len` + UTF-8），`n ≥ 1` 是词表 id；`TAG_MAP_VOCAB`（11）退役；`VERSION` 9 → 10。
+- [ ] 一个 map tag（`TAG_MAP = 10`）：条目（框法按 ADR-0013）；每个键是一个 varint，`0` 引出内联字符串（`len` + UTF-8），`n ≥ 1` 是词表 id；`TAG_MAP_VOCAB`（11）退役；`VERSION` 9 → 10。
 - [ ] 编码是只读解析器：编码路径收 `&Vocab`；编解码器从不 intern；`Vocab::intern` 仍归调用方；`decode_value` 接受只含内联键的 map，无作用域时拒收 id 键；重复键按解析后的名字跨两种形态检查。
 - [ ] 测试：混合 map、嵌套 map 共作用域、无作用域的内联 map、无作用域的 id 键拒收、跨形态重复、旧 tag 11 拒收、`TypedRecords` / `encode_with_spec` 的动态格。
 - [ ] schema 驱动的 `Spec::Map` 格使用同一种键 varint（`0` 内联字符串，`n ≥ 1` 作用域 id）；schema 语法不变；编解码把可选作用域穿进 map 格；无作用域解码接受内联键、拒收 id 键。
 - [ ] 下游切换：fluxen/reflux 依赖钉与 golden、acc-wasm 重建并更新 Node golden、okm v2 依赖钉（okm 适配器不再 intern 冷键/溢出键——它的 `u16` 字典到上限时退回内联字符串而不是 `VocabularyExhausted`）。
 - [ ] 同步文档：ADR-0003 状态与决策 4–5、ADR-0006/0008/0010 的提及、README 层次与想法 6、`docs/internals/value-codec.md`。
+
+## Phase 10 —— 通用值头字节携带载荷长度（ADR-0013）
+
+- [ ] 每个通用值的头字节 `length << 4 | type`（载荷 0..14 内联，15 = 转义 varint）；载荷受限并要求正好读完；类型编号不变，0 留给 schema 值，11..15 空闲。
+- [ ] `str`/`bytes` 去掉内层长度 varint；`array`/`map` 去掉 count varint（由载荷长度定界）；map 条目使用 ADR-0012 的键语法。
+- [ ] 按头跳过：`access.rs` 的 `skip_any` 整值/整子树跳过；容器编码缓冲子节点后写头（+ 转义 varint）+ 载荷。
+- [ ] 测试：14/15 内联/转义边界、内容与长度不符拒收、按头跳过嵌套子树、无内层长度的字符串、无 count 的容器、未知半字节访问器可跳过而解码拒收。
+- [ ] 与 Phase 9 同一批 `VERSION` 10 切换与文档同步（通用值 tag 表改头字节、通用值布局与字节示例）。
 
 ## 阶段之外已落地
 

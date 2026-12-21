@@ -14,3 +14,4 @@
 - [0010 — Dynamic values can be fields or roots](0010-dynamic-values-as-fields-and-roots.md)
 - [0011 — One unsigned varint: prefix-monotonic, byte order equals value order](0011-one-prefix-monotonic-varint.md)
 - [0012 — A map key carries its own form: vocabulary id or inline string](0012-per-entry-map-key-form.md)
+- [0013 — The generic value head carries the payload length](0013-generic-value-head-carries-length.md)

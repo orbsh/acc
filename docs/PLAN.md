@@ -70,12 +70,20 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 
 ## Phase 9 — per-entry map key form: vocabulary id or inline string (ADR-0012)
 
-- [ ] One map tag (`TAG_MAP = 10`): `count` + entries; each key is a varint where `0` introduces an inline string (`len` + UTF-8) and `n ≥ 1` is a vocabulary id; `TAG_MAP_VOCAB` (11) retired; `VERSION` 9 → 10.
+- [ ] One map tag (`TAG_MAP = 10`): entries (framing per ADR-0013); each key is a varint where `0` introduces an inline string (`len` + UTF-8) and `n ≥ 1` is a vocabulary id; `TAG_MAP_VOCAB` (11) retired; `VERSION` 9 → 10.
 - [ ] Encoding is a read-only resolver: encode paths take `&Vocab`; the codec never interns; `Vocab::intern` stays caller-side; `decode_value` accepts maps with only inline keys and refuses id keys without a scope; duplicate keys are checked by resolved name across both forms.
 - [ ] Tests: mixed map, nested maps sharing the scope, scope-less inline map, id key without a scope refused, cross-form duplicate, old tag 11 refused, `TypedRecords` / `encode_with_spec` dynamic cells.
 - [ ] Schema-driven `Spec::Map` cells use the same key varint (`0` inline string, `n ≥ 1` scope id); schema grammar unchanged; encode/decode thread the optional scope into map cells; scope-less decode accepts inline keys and refuses id keys.
 - [ ] Downstream cutover: fluxen/reflux pins and goldens, acc-wasm rebuilt and Node golden updated, okm v2 pin updated (okm's adapter stops interning cold/overflow names — its `u16` dictionary cap falls back to inline strings instead of `VocabularyExhausted`).
 - [ ] Docs synced: ADR-0003 status and decisions 4–5, ADR-0006/0008/0010 mentions, README layers and idea 6, `docs/internals/value-codec.md`.
+
+## Phase 10 — the generic value head carries the payload length (ADR-0013)
+
+- [ ] Head byte `length << 4 | type` on every generic value (payload 0..14 inline, 15 = escape varint); payload bounded and required consumed exactly; type numbers unchanged, 0 reserved for the schema value, 11..15 free.
+- [ ] `str`/`bytes` drop their inner length varint; `array`/`map` drop their count varint (the payload length delimits them); map entries use ADR-0012's key grammar.
+- [ ] Skip by head: `access.rs` `skip_any` jumps whole values and nested subtrees; container encode buffers children and writes head (+ escape varint) + payload.
+- [ ] Tests: inline/escape boundary 14/15, content-vs-length mismatch refused, nested subtree skip by head, strings with no inner length, containers with no count, unknown nibble skipped by the accessor and refused by decode.
+- [ ] Same `VERSION` 10 cutover and doc sync as Phase 9 (generic value tag table becomes the head byte, generic value layouts and worked examples).
 
 ## Landed outside the phases
 
