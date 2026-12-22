@@ -54,8 +54,7 @@ fn layout(fields: &[Field], open: bool, bytes: &[u8]) -> Result<Layout, Error> {
         .filter_map(|f| fixed_width(&f.ty))
         .sum::<usize>();
     let optional_count = fields.iter().filter(|f| f.optional).count();
-    let flexible =
-        optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
+    let flexible = optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
     if !flexible {
         return Ok(Layout {
             flexible,
@@ -103,12 +102,10 @@ fn layout(fields: &[Field], open: bool, bytes: &[u8]) -> Result<Layout, Error> {
         if f.optional {
             let present = (present_bits & (1u64 << opt_bit)) != 0;
             opt_bit += 1;
-            if present
-                && let Some(w) = fixed_width(&f.ty)
-            {
-                optional_fixed_len = optional_fixed_len.checked_add(w).ok_or_else(|| {
-                    Error::Value("random field access: layout overflow".into())
-                })?;
+            if present && let Some(w) = fixed_width(&f.ty) {
+                optional_fixed_len = optional_fixed_len
+                    .checked_add(w)
+                    .ok_or_else(|| Error::Value("random field access: layout overflow".into()))?;
             }
         }
     }
@@ -116,11 +113,7 @@ fn layout(fields: &[Field], open: bool, bytes: &[u8]) -> Result<Layout, Error> {
         .checked_add(optional_fixed_len)
         .ok_or_else(|| Error::Value("random field access: layout overflow".into()))?;
     let cursor = if bit2 {
-        let mut rv = Reader::new(
-            bytes
-                .get(optional_fixed_end..)
-                .ok_or(Error::Eof)?,
-        );
+        let mut rv = Reader::new(bytes.get(optional_fixed_end..).ok_or(Error::Eof)?);
         skip_variant(&mut rv)?;
         optional_fixed_end
             .checked_add(rv.position())
@@ -193,14 +186,9 @@ fn span_of(
             }
             let present = (layout.present_bits & (1u64 << opt_bit)) != 0;
             if present && f.name == target.name {
-                return Ok(Some(FieldSpan {
-                    offset,
-                    len: width,
-                }));
+                return Ok(Some(FieldSpan { offset, len: width }));
             }
-            if present
-                && let Some(w) = fixed_width(&f.ty)
-            {
+            if present && let Some(w) = fixed_width(&f.ty) {
                 offset += w;
             }
             opt_bit += 1;
@@ -235,10 +223,7 @@ fn span_of(
         let start = cursor;
         skip_cell(&f.ty, &mut r, 1)?;
         let len = r.position() - (start - layout.variable_start);
-        let span = FieldSpan {
-            offset: start,
-            len,
-        };
+        let span = FieldSpan { offset: start, len };
         if f.name == target.name {
             return Ok(Some(span));
         }
@@ -343,9 +328,7 @@ pub fn write_field_in_place(
     if encoded.len() != span.len {
         return Ok(false);
     }
-    let target = bytes
-        .get_mut(span.offset..span.end())
-        .ok_or(Error::Eof)?;
+    let target = bytes.get_mut(span.offset..span.end()).ok_or(Error::Eof)?;
     target.copy_from_slice(&encoded);
     Ok(true)
 }

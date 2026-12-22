@@ -183,7 +183,13 @@ fn typed_rows_drop_the_per_cell_type_tags() {
         keys,
         rows: rows
             .iter()
-            .map(|row| vec![row["slot"].clone(), row["price"].clone(), row["origin"].clone()])
+            .map(|row| {
+                vec![
+                    row["slot"].clone(),
+                    row["price"].clone(),
+                    row["origin"].clone(),
+                ]
+            })
             .collect(),
     };
     let untyped_bytes = encode(&untyped);

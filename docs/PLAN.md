@@ -68,22 +68,24 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 - [x] Keep ZigZag unchanged on top of the new unsigned encoding; reject truncated input and non-minimal widths.
 - [x] `VERSION` 8 → 9; golden/roundtrip tests for width boundaries (`0`, `127`, `128`, `1000`, `16383`, `16384`, `u64::MAX`) and non-minimal rejection in `crates/acc/src/lib.rs`; acc-wasm rebuilt and Node golden updated; rev `v0.7.0`.
 
-## Phase 9 — per-entry map key form: vocabulary id or inline string (ADR-0012)
+## Phase 9 — per-entry map key form (ADR-0012; absorbed by ADR-0014)
 
-- [ ] One map tag (`TAG_MAP = 10`): entries (framing per ADR-0013); each key is a varint where `0` introduces an inline string (`len` + UTF-8) and `n ≥ 1` is a vocabulary id; `TAG_MAP_VOCAB` (11) retired; `VERSION` 9 → 10.
-- [ ] Encoding is a read-only resolver: encode paths take `&Vocab`; the codec never interns; `Vocab::intern` stays caller-side; `decode_value` accepts maps with only inline keys and refuses id keys without a scope; duplicate keys are checked by resolved name across both forms.
-- [ ] Tests: mixed map, nested maps sharing the scope, scope-less inline map, id key without a scope refused, cross-form duplicate, old tag 11 refused, `TypedRecords` / `encode_with_spec` dynamic cells.
-- [ ] Schema-driven `Spec::Map` cells use the same key varint (`0` inline string, `n ≥ 1` scope id); schema grammar unchanged; encode/decode thread the optional scope into map cells; scope-less decode accepts inline keys and refuses id keys.
-- [ ] Downstream cutover: fluxen/reflux pins and goldens, acc-wasm rebuilt and Node golden updated, okm v2 pin updated (okm's adapter stops interning cold/overflow names — its `u16` dictionary cap falls back to inline strings instead of `VocabularyExhausted`).
-- [ ] Docs synced: ADR-0003 status and decisions 4–5, ADR-0006/0008/0010 mentions, README layers and idea 6, `docs/internals/value-codec.md`.
+- [x] Landed in `VERSION` 10 as part of ADR-0014 (Phase 11): variant map entries use one key vint (`0` + inline string, `n >= 1` vocabulary id), encoding is a read-only resolver, the same key grammar serves schema-driven `map<V>` cells, and the old map-level tag split is retired.
 
-## Phase 10 — the generic value head carries the payload length (ADR-0013)
+## Phase 10 — the variant head carries the payload length (ADR-0013; absorbed by ADR-0014)
 
-- [ ] Head byte `length << 4 | type` on every generic value (payload 0..14 inline, 15 = escape varint); payload bounded and required consumed exactly; type numbers unchanged, 0 reserved for the schema value, 11..15 free.
-- [ ] `str`/`bytes` drop their inner length varint; `array`/`map` drop their count varint (the payload length delimits them); map entries use ADR-0012's key grammar.
-- [ ] Skip by head: `access.rs` `skip_any` jumps whole values and nested subtrees; container encode sizes the payload first (a sizing pass over the value tree) so heads are written before payloads with no scratch copies.
-- [ ] Tests: inline/escape boundary 14/15, content-vs-length mismatch refused, nested subtree skip by head, strings with no inner length, containers with no count, unknown nibble skipped by the accessor and refused by decode.
-- [ ] Same `VERSION` 10 cutover and doc sync as Phase 9 (generic value tag table becomes the head byte, generic value layouts and worked examples).
+- [x] Landed in `VERSION` 10 as part of ADR-0014 (Phase 11): every variant value has head byte `payload_len << 4 | type` (0..14 inline, 15 = escape vint), payload lengths are bounded and consumed exactly, `str`/`bytes`/`array`/`map` drop their inner length/count, and `skip_variant` skips whole subtrees from the head.
+
+## Phase 11 — storage-first value model, `VERSION` 10 (ADR-0014)
+
+- [x] Schema kinds 0..25 and their parameters: null, bool, u8..u64, i8..i64, f32/f64, fixed_bytes(N), uuid4/uuid7, vocab<W>, quant<P>, offset(base), vint<W>, str, bytes, list<T>, map<V>, struct (with `open` flag), variant, ref (kind 25); big-endian fixed cells; `Spec`/`Value`/JSON Schema/descriptor updates.
+- [x] Struct document layout: `fixed | flags | bitmap? | optional fixed | root variant segment | variable cells`; degenerate layouts (fixed-only has no flags; open-only normalizes to root `variant`); flags bits optional/variable/variant-present; no per-region lengths.
+- [x] Variant layer: head byte `payload_len << 4 | type` (types 1 uint, 2 int ZigZag vint, 3 f64 BE, 4 bool, 5 null, 6 str, 7 bytes, 8 array, 9 map; 0 reserved for schema, 10..15 free); payload bounds validated; head-length skip.
+- [x] Per-entry map keys in variant maps and typed `map<V>` cells (read-only vocabulary resolver; cross-form duplicate detection; unknown id and missing scope refused); typed `list<T>`/`map<V>` cells with `payload_len` frames and fixed-element packing.
+- [x] Typed collections: `[schema value][container kind byte][data area]`; `TypedRecords` is the array case over a struct schema; schema-vocabulary refs renumbered to kind 25.
+- [x] Tests: `crates/acc/tests/wire_v10.rs` pins the wire-format reference bytes and every v10 kind; existing suites updated (typed records, transparent bytes, random access, schema vocab, vocab, JSON Schema); `cargo test --offline` and `cargo clippy --offline --all-targets` green.
+- [x] Docs synced: `docs/internals/wire-format.md` is the single byte reference; `docs/internals/value-codec.md` removed with the v9 format; README/ADR-0012/0013/0014 and module docs updated.
+- [ ] Downstream cutover: fluxen/reflux pins and goldens, `acc-wasm` rebuild (`acc_wasm.wasm` + Node golden), okm v2 pin and adapter, `bindings/acc-py`, and the okm encoding docs/ADRs listed in ADR-0014 §5 move to acc.
 
 ## Landed outside the phases
 

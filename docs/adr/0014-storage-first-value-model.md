@@ -87,9 +87,7 @@ A struct-rooted document (a storage row, or a nested struct) is one byte string 
 
 ### 3. Map is its own type, not an nTLV array
 
-`map<V>` is distinct from `list<T>`; keys are semantically strings (insertion order preserved, equality by content); never encoded as an array of name-tagged frames. New wire: a length-delimited payload of entries; each entry's key is a vint with its own form (ADR-0012): `0` → inline string (`[len vint][UTF-8]`), `n ≥ 1` → vocabulary id in the active scope (ids from 1, caller-owned, out of band, never renumbered). Hot keys cost one id byte; cold and overflow keys stay inline; one map mixes both. The same key grammar serves schema-driven `map<V>` cells and variant `Map` values. Scope-less decode accepts all-inline maps and refuses id keys; duplicate keys are checked by resolved name across both forms; there is no `id = 0` array convention and no `(id, type, len, value)` frame list.
-
-For reference, the **current** v9 layout this replaces: generic array = `TAG_ARRAY(9) + count vint + tagged values`; generic map = `TAG_MAP(10) + count + (len+UTF-8 key, tagged value)*` or `TAG_MAP_VOCAB(11) + count + (key id vint, tagged value)*`; schema-driven list/map cells = `count vint + elements` / `count vint + (len+UTF-8 key, value cell)*`, tag-free. The new layout drops counts (the payload length delimits), drops the separate vocabulary tag (per-entry key form), and makes array/map payloads length-delimited.
+`map<V>` is distinct from `list<T>`; keys are semantically strings (insertion order preserved, equality by content); never encoded as an array of name-tagged frames. A length-delimited payload of entries; each entry's key is a vint with its own form (ADR-0012): `0` → inline string (`[len vint][UTF-8]`), `n ≥ 1` → vocabulary id in the active scope (ids from 1, caller-owned, out of band, never renumbered). Hot keys cost one id byte; cold and overflow keys stay inline; one map mixes both. The same key grammar serves schema-driven `map<V>` cells and variant `Map` values. Scope-less decode accepts all-inline maps and refuses id keys; duplicate keys are checked by resolved name across both forms; there is no `id = 0` array convention and no `(id, type, len, value)` frame list.
 
 ### 4. The schema is an acc value; embedding is collection-scoped
 
@@ -112,13 +110,13 @@ okm keeps: keys and key layout (segments/faces/slots), namespace and field-name 
 
 ### 6. Migration and confirmation points
 
-One breaking landing, `VERSION` 9 → 10: absorbs PLAN Phase 9/10 (ADR-0012/0013's surviving rules included above); the terminology changes (`varint` → `vint`, `Dynamic` → `variant`, `collection`) land in code and docs in the same commit series. Schema bytes change (new kinds/params, okm types as typed kinds instead of `Bytes`), document layout changes (regions above), variant values change (head byte, vint integers, per-entry map keys), and all consumers re-golden: okm v2, fluxen/reflux (currently on v8 → jump to v10), acc-wasm + Node golden, `bindings/acc-py`. The `AccWire` declared layer is untouched.
+One breaking landing, `VERSION` 9 → 10: absorbs PLAN Phase 9/10 (ADR-0012/0013's surviving rules included above); the terminology changes (`varint` → `vint`, `Dynamic` → `variant`, `collection`) land in code and docs in the same commit series. Schema bytes change (new kinds/params, okm types as typed kinds instead of `Bytes`), document layout changes (regions above), variant values change (head byte, vint integers, per-entry map keys). The acc crate implementation landed with tests (`crates/acc/tests/wire_v10.rs`); downstream re-golden (okm v2, fluxen/reflux, acc-wasm + Node golden, `bindings/acc-py`) remains tracked in PLAN Phase 11. The `AccWire` declared layer is untouched.
 
-Points to confirm before implementation:
+Decisions as landed:
 
 1. Terminology: `vint`, `variant`, `struct`, `collection`; `dynamic` as adjective only.
-2. Types/wrappers in §1 and big-endian everywhere; `variant` integer = vint, signed variant = ZigZag over vint (confirmed; fixed-width signed fields stay two's-complement BE with no ZigZag).
+2. Types/wrappers in §1 and big-endian everywhere; `variant` integer = vint, signed variant = ZigZag over vint (fixed-width signed fields stay two's-complement BE with no ZigZag).
 3. Document layout: `fixed | flags byte | bitmap? | optional fixed | root variant segment | variable cells`; no per-region lengths, no `var_len`, no tail directory; root variant before variable cells by default (last is the measured alternative); flags bits optional/variable/variant-present with the flags byte only for declared-field, flexible schemas; framing is chosen by "schema supplied or not", not by a head byte.
 4. Field-level `variant` fields are ordinary self-delimiting variable cells; the open half is additionally a root-level variant segment; one open half per struct.
 5. Schema embedding only via typed collection (`[schema|ref][array|map][data area]`) and out of band; no `schema` field kind.
-6. Move list from okm (§5) and the single `VERSION` 10 landing with all downstream cutovers.
+6. Single `VERSION` 10 landing done in acc; the okm move list (§5) and downstream cutovers remain tracked in PLAN Phase 11.

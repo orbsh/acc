@@ -87,9 +87,7 @@ struct 根的文档（一个存储行，或嵌套 struct）是一串按固定顺
 
 ### 3. map 是自己的类型，不是 nTLV 数组
 
-`map<V>` 是区别于 `list<T>` 的独立类型；键语义上是字符串（保持插入序、按内容判等）；从不编码成带名字 tag 的帧数组。新线上：条目组成的长度定界载荷；每个条目的键是自带形态的 vint（ADR-0012）：`0` → 内联字符串（`[len vint][UTF-8]`），`n ≥ 1` → 当前作用域的词表 id（id 从 1 起，调用方拥有，带外，永不重排）。热键一个 id 字节；冷键与溢出键保持内联；同一个 map 混用。schema 驱动的 `map<V>` 格与 variant `Map` 值用同一套键语法。无作用域解码接受全内联 map、拒收 id 键；重复键按解析后的名字跨形态查；没有 `id = 0` 数组约定，也没有 `(id, type, len, value)` 帧列表。
-
-对照被替换的**现行** v9 布局：通用 array = `TAG_ARRAY(9) + count vint + 带 tag 值`；通用 map = `TAG_MAP(10) + count + (len+UTF-8 键, 带 tag 值)*` 或 `TAG_MAP_VOCAB(11) + count + (键 id vint, 带 tag 值)*`；schema 驱动的 list/map 格 = `count vint + 元素` / `count vint + (len+UTF-8 键, 值格)*`，无 tag。新布局去掉 count（载荷长度定界），去掉单独的 vocab tag（逐条目键形态），array/map 载荷长度定界。
+`map<V>` 是区别于 `list<T>` 的独立类型；键语义上是字符串（保持插入序、按内容判等）；从不编码成带名字 tag 的帧数组。条目组成的长度定界载荷；每个条目的键是自带形态的 vint（ADR-0012）：`0` → 内联字符串（`[len vint][UTF-8]`），`n ≥ 1` → 当前作用域的词表 id（id 从 1 起，调用方拥有，带外，永不重排）。热键一个 id 字节；冷键与溢出键保持内联；同一个 map 混用。schema 驱动的 `map<V>` 格与 variant `Map` 值用同一套键语法。无作用域解码接受全内联 map、拒收 id 键；重复键按解析后的名字跨形态查；没有 `id = 0` 数组约定，也没有 `(id, type, len, value)` 帧列表。
 
 ### 4. schema 是 acc 的值；嵌入在集合粒度
 
@@ -110,15 +108,15 @@ okm 保留：键与键布局（段/面/slot）、ns 与字段名词典及其存�
 
 **落地时从 okm 移到 acc 的文档与 ADR**（连同 `.zh-CN.md` 孪生）：okm ADR-0004（值侧与包装）、ADR-0012（对象模型/动态段——字段名词汇表面留在 okm，拆分或搬走并留 okm 指针）、ADR-0018（存储值即原生值）、ADR-0032（Vocab<N> 分类值——值编码部分）、ADR-0057（动态段块表）、ADR-0060（条目头字节与 codec crate）、ADR-0092（声明载荷是类型化列）、ADR-0093（值编码 v2 合并 acc 文档）；`docs/internals/dynamic-segment.md`（退役存根）、`MODELING.md` 的值编码小节、`okm-value` 的模块文档（`value.rs`、`segment.rs`、`varint.rs`、包装）。键/面/查询类 ADR 留在 okm。okm-value 的值词汇变成 acc 代码（okm-value 重导出 acc 或溶解进 okm 的消费层）——记在本 ADR 名下。
 
-### 6. 迁移与待确认点
+### 6. 迁移与确认点
 
-一次破坏性落地，`VERSION` 9 → 10：吸收 PLAN Phase 9/10（ADR-0012/0013 保留的规则已含在上面）；术语变化（`varint` → `vint`、`Dynamic` → `variant`、`collection`）在同一批提交里落到代码与文档。schema 字节变（新 kind/参数，okm 类型变成类型化 kind 而不是 `Bytes`），文档布局变（上面的区域），variant 值变（头字节、vint 整数、逐条目 map 键），所有消费方重生成 golden：okm v2、fluxen/reflux（目前在 v8 → 直接跳 v10）、acc-wasm + Node golden、`bindings/acc-py`。`AccWire` 声明层不动。
+一次破坏性落地，`VERSION` 9 → 10：吸收 PLAN Phase 9/10（ADR-0012/0013 保留的规则已含在上面）；术语变化（`varint` → `vint`、`Dynamic` → `variant`、`collection`）在同一批提交里落到代码与文档。schema 字节变（新 kind/参数，okm 类型变成类型化 kind 而不是 `Bytes`），文档布局变（上面的区域），variant 值变（头字节、vint 整数、逐条目 map 键）。acc crate 的实现已带测试落地（`crates/acc/tests/wire_v10.rs`）；下游重生成 golden（okm v2、fluxen/reflux、acc-wasm + Node golden、`bindings/acc-py`）仍在 PLAN Phase 11 跟踪。`AccWire` 声明层不动。
 
-开工前要确认的点：
+已落地的决定：
 
 1. 术语：`vint`、`variant`、`struct`、`collection`；`dynamic` 只作形容词。
-2. §1 的类型/包装，全部大端；`variant` 整数 = vint，有符号 variant = ZigZag 压 vint（已确认；定宽有符号字段仍是二补码大端、不用 ZigZag）。
+2. §1 的类型/包装，全部大端；`variant` 整数 = vint，有符号 variant = ZigZag 压 vint（定宽有符号字段仍是二补码大端、不用 ZigZag）。
 3. 文档布局：`定宽 | flags 字节 | 位图? | 可选定宽 | 根 variant 段 | 变长格`；无逐区长度、无 `var_len`、无尾目录；根 variant 默认在变长格之前（放最后是备选）；flags 位是 optional/variable/variant-present，只有"有声明字段且灵活"的 schema 才有 flags 字节；框法由"有没有 schema"决定，不由头字节判别。
 4. 字段级 `variant` 字段是普通自定界变长格；开放半另有一个根级 variant 段；每 struct 一个开放半。
 5. schema 只在类型化 collection（`[schema|ref][array|map][数据区]`）和带外嵌入；没有 `schema` 字段 kind。
-6. §5 的 okm 搬运清单，以及单一 `VERSION` 10 与全部下游切换一同落地。
+6. 单一 `VERSION` 10 已在 acc 落地；§5 的 okm 搬运清单与下游切换仍在 PLAN Phase 11 跟踪。

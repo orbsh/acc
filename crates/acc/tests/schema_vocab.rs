@@ -210,7 +210,10 @@ fn acc_depth(spec: &Spec) -> usize {
 #[test]
 fn optional_and_required_refs_round_trip_all_kinds() {
     let inner = Spec::List(Box::new(Spec::Map(Box::new(Spec::U64))));
-    let root = st(vec![field("rows", inner.clone()), opt_field("maybe", inner.clone())]);
+    let root = st(vec![
+        field("rows", inner.clone()),
+        opt_field("maybe", inner.clone()),
+    ]);
     let mut schemas = SchemaVocabs::new();
     let mut table = SchemaVocab::new(VocabId(7));
     table.intern(&inner).expect("intern");

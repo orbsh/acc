@@ -8,8 +8,8 @@
 )]
 
 use acc::{
-    Decode, Encode, Field, Reader, Spec, Value, Vocab, VocabId, Writer,
-    decode_value_with_spec, decode_with_spec, encode_value_with_spec, encode_with_spec,
+    Decode, Encode, Field, Reader, Spec, Value, Vocab, VocabId, Writer, decode_value_with_spec,
+    decode_with_spec, encode_value_with_spec, encode_with_spec,
 };
 use serde_json::json;
 
@@ -29,12 +29,7 @@ fn st(fields: Vec<Field>) -> Spec {
 }
 
 fn map(pairs: Vec<(&str, Value)>) -> Value {
-    Value::Map(
-        pairs
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
-    )
+    Value::Map(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
 #[test]
@@ -177,7 +172,6 @@ fn out_of_band_row_uses_map_vocabulary_without_schema_bytes() {
     ]);
     let bytes = encode_value_with_spec(&spec, &value, vocabs.get(VocabId(1))).expect("encode");
     assert_ne!(bytes.first(), Some(&0x00));
-    let back =
-        decode_value_with_spec(&spec, &bytes, vocabs.get(VocabId(1))).expect("decode");
+    let back = decode_value_with_spec(&spec, &bytes, vocabs.get(VocabId(1))).expect("decode");
     assert_eq!(back, value);
 }

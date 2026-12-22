@@ -60,8 +60,7 @@ fn variant_examples_match_the_wire_reference() {
         vec![0x05]
     );
     // String "hello": head 0x56 (len 5, Str 6) + raw UTF-8, no inner length.
-    let bytes =
-        encode_value_with_spec(&Spec::Variant, &Value::Str("hello".into()), None).unwrap();
+    let bytes = encode_value_with_spec(&Spec::Variant, &Value::Str("hello".into()), None).unwrap();
     assert_eq!(bytes, vec![0x56, b'h', b'e', b'l', b'l', b'o']);
     // 15-byte string escapes: head 0xF6, then vint len 15, then raw bytes.
     let s = "x".repeat(15);
@@ -70,8 +69,7 @@ fn variant_examples_match_the_wire_reference() {
     assert_eq!(bytes[1], 15);
     assert_eq!(bytes.len(), 17);
     // F64 1.0: head 0x83 (len 8, F64 3) + IEEE big-endian bytes.
-    let bytes =
-        encode_value_with_spec(&Spec::Variant, &Value::Float(1.0), None).unwrap();
+    let bytes = encode_value_with_spec(&Spec::Variant, &Value::Float(1.0), None).unwrap();
     assert_eq!(
         bytes,
         vec![0x83, 0x3f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
@@ -115,9 +113,7 @@ fn schema_and_document_examples_match_the_wire_reference() {
     };
     assert_eq!(
         schema_bytes(&spec),
-        vec![
-            0x00, 0x17, 0x02, 0x01, 0x01, b'a', 0x04, 0x01, b'b', 0x93
-        ]
+        vec![0x00, 0x17, 0x02, 0x01, 0x01, b'a', 0x04, 0x01, b'b', 0x93]
     );
 
     let value = map(vec![("a", Value::Uint(1)), ("b", Value::Str("x".into()))]);
@@ -144,16 +140,15 @@ fn open_root_half_round_trips_through_the_variant_map() {
         fields: vec![field("a", Spec::U32)],
         open: true,
     };
-    let value = map(vec![
-        ("a", Value::Uint(1)),
-        ("x", Value::Str("y".into())),
-    ]);
+    let value = map(vec![("a", Value::Uint(1)), ("x", Value::Str("y".into()))]);
     let bytes = encode_value_with_spec(&spec, &value, None).unwrap();
     // fixed 1 | flags 0x04 (root variant present) | variant map {"x":"y"}:
     // 0x59 00 01 78 16 79.
     assert_eq!(
         bytes,
-        vec![0x00, 0x00, 0x00, 0x01, 0x04, 0x59, 0x00, 0x01, b'x', 0x16, b'y']
+        vec![
+            0x00, 0x00, 0x00, 0x01, 0x04, 0x59, 0x00, 0x01, b'x', 0x16, b'y'
+        ]
     );
     assert_eq!(decode_value_with_spec(&spec, &bytes, None).unwrap(), value);
 }
@@ -173,7 +168,10 @@ fn typed_list_and_map_cells_match_the_wire_reference() {
     let value = map(vec![("k", Value::Uint(1))]);
     let bytes = encode_value_with_spec(&map_spec, &value, None).unwrap();
     assert_eq!(bytes, vec![0x07, 0x00, 0x01, b'k', 0x00, 0x00, 0x00, 0x01]);
-    assert_eq!(decode_value_with_spec(&map_spec, &bytes, None).unwrap(), value);
+    assert_eq!(
+        decode_value_with_spec(&map_spec, &bytes, None).unwrap(),
+        value
+    );
 }
 
 #[test]
@@ -208,9 +206,15 @@ fn fixed_width_cells_are_big_endian_and_wrappers_round_trip() {
     // no optional/variable/open fields: no flags byte; fixed cells follow each other.
     assert_eq!(&bytes[..4], &[0x01, 0x02, 0xff, 0xfe]);
     assert_eq!(&bytes[4..8], &[0x3f, 0x80, 0x00, 0x00]);
-    assert_eq!(&bytes[8..16], &[0x3f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    assert_eq!(
+        &bytes[8..16],
+        &[0x3f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+    );
     assert_eq!(&bytes[16..20], &[0x00, 0x00, 0x00, 0x05]);
-    assert_eq!(&bytes[20..28], &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe]);
+    assert_eq!(
+        &bytes[20..28],
+        &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe]
+    );
     assert_eq!(&bytes[28..30], &[0x01, 0x02]);
     assert_eq!(&bytes[30..32], &[0xaa, 0xbb]);
     assert_eq!(&bytes[32..48], &uuid[..]);

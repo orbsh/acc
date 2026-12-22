@@ -46,19 +46,19 @@ use std::fmt;
 
 mod access;
 mod json_schema;
-mod value;
 mod schema_vocab;
 mod typed;
+mod value;
 mod vocab;
-pub use schema_vocab::{SchemaVocab, SchemaVocabs};
 pub use access::{
     FieldSpan, decode_field, field_span, remove_field, replace_field, write_field_in_place,
 };
-pub use value::Value;
+pub use schema_vocab::{SchemaVocab, SchemaVocabs};
 pub use typed::{
-    Field, Spec, TypedRecords, decode_value_with_spec, decode_with_spec,
-    encode_value_with_spec, encode_with_spec,
+    Field, Spec, TypedRecords, decode_value_with_spec, decode_with_spec, encode_value_with_spec,
+    encode_with_spec,
 };
+pub use value::Value;
 pub use vocab::{Vocab, VocabId, Vocabs};
 
 /// Wire format version: the first byte of every framed message (frames and uplink outflows).
@@ -616,7 +616,9 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, Error> {
     }
     let raw = text.as_bytes();
     if !raw.len().is_multiple_of(4) {
-        return Err(Error::Value("acc: base64 length is not a multiple of 4".into()));
+        return Err(Error::Value(
+            "acc: base64 length is not a multiple of 4".into(),
+        ));
     }
     let mut out = Vec::with_capacity(raw.len() / 4 * 3);
     for (index, chunk) in raw.chunks(4).enumerate() {
@@ -625,19 +627,21 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, Error> {
         if pad > 0 && (!last || pad > 2) {
             return Err(Error::Value("acc: invalid base64 padding".into()));
         }
-        let a = val(chunk[0])
-            .ok_or_else(|| Error::Value("acc: invalid base64 character".into()))? as u32;
-        let b = val(chunk[1])
-            .ok_or_else(|| Error::Value("acc: invalid base64 character".into()))? as u32;
+        let a = val(chunk[0]).ok_or_else(|| Error::Value("acc: invalid base64 character".into()))?
+            as u32;
+        let b = val(chunk[1]).ok_or_else(|| Error::Value("acc: invalid base64 character".into()))?
+            as u32;
         let c = if chunk[2] == b'=' {
             0
         } else {
-            val(chunk[2]).ok_or_else(|| Error::Value("acc: invalid base64 character".into()))? as u32
+            val(chunk[2]).ok_or_else(|| Error::Value("acc: invalid base64 character".into()))?
+                as u32
         };
         let d = if chunk[3] == b'=' {
             0
         } else {
-            val(chunk[3]).ok_or_else(|| Error::Value("acc: invalid base64 character".into()))? as u32
+            val(chunk[3]).ok_or_else(|| Error::Value("acc: invalid base64 character".into()))?
+                as u32
         };
         if chunk[2] == b'=' && chunk[3] != b'=' {
             return Err(Error::Value("acc: invalid base64 padding".into()));
@@ -668,9 +672,8 @@ pub(crate) fn decode_map_key(r: &mut Reader<'_>, vocab: Option<&Vocab>) -> Resul
     if key == 0 {
         r.get_str()
     } else {
-        let vocab = vocab.ok_or_else(|| {
-            Error::Value(format!("map key id {key} needs a vocabulary scope"))
-        })?;
+        let vocab = vocab
+            .ok_or_else(|| Error::Value(format!("map key id {key} needs a vocabulary scope")))?;
         vocab
             .name(key)
             .map(str::to_owned)
@@ -771,7 +774,11 @@ pub(crate) fn decode_variant(
     let head = r.get_u8()?;
     let ty = head & 0x0f;
     let hi = head >> 4;
-    let len = if hi == 15 { r.get_usize()? } else { hi as usize };
+    let len = if hi == 15 {
+        r.get_usize()?
+    } else {
+        hi as usize
+    };
     let payload = r.get_slice(len)?;
     let mut pr = Reader::new(payload);
     let value = match ty {
@@ -911,9 +918,7 @@ pub(crate) fn variant_value_to_json(v: &Value) -> Result<JsonValue, Error> {
             .map(JsonValue::Number)
             .ok_or_else(|| Error::Value("variant: non-finite float".into()))?,
         Value::Str(s) => JsonValue::String(s.clone()),
-        Value::Bytes(bytes) => {
-            JsonValue::String(format!("acc:bytes:{}", base64_encode(bytes)))
-        }
+        Value::Bytes(bytes) => JsonValue::String(format!("acc:bytes:{}", base64_encode(bytes))),
         Value::List(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
@@ -1446,7 +1451,7 @@ mod tests {
 
     #[test]
     fn value_layer_is_small_for_small_numbers() {
-        // {"x":1}: map tag + count + "x" len+byte + int tag + zigzag = 1+1+2+1+1 = 6 bytes.
+        // {"x":1}: map head (len 5, Map) + inline key "x" (0, len 1, 'x') + Int 1 (head, vint).
         let bytes = encode_value_bytes(&serde_json::json!({"x": 1})).unwrap();
         assert_eq!(bytes.len(), 6);
     }

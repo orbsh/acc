@@ -64,22 +64,24 @@
 - [x] ZigZag 在新无符号编码之上保持不变；拒绝截断输入和非最小宽度。
 - [x] `VERSION` 8 → 9；`crates/acc/src/lib.rs` 增加宽度边界（`0`、`127`、`128`、`1000`、`16383`、`16384`、`u64::MAX`）的 golden/往返测试和非最小拒绝测试；acc-wasm 重建并更新 Node golden；修订 `v0.7.0`。
 
-## Phase 9 —— 逐条目的 map 键形态：词表 id 或内联字符串（ADR-0012）
+## Phase 9 —— 逐条目的 map 键形态（ADR-0012；被 ADR-0014 吸收）
 
-- [ ] 一个 map tag（`TAG_MAP = 10`）：条目（框法按 ADR-0013）；每个键是一个 varint，`0` 引出内联字符串（`len` + UTF-8），`n ≥ 1` 是词表 id；`TAG_MAP_VOCAB`（11）退役；`VERSION` 9 → 10。
-- [ ] 编码是只读解析器：编码路径收 `&Vocab`；编解码器从不 intern；`Vocab::intern` 仍归调用方；`decode_value` 接受只含内联键的 map，无作用域时拒收 id 键；重复键按解析后的名字跨两种形态检查。
-- [ ] 测试：混合 map、嵌套 map 共作用域、无作用域的内联 map、无作用域的 id 键拒收、跨形态重复、旧 tag 11 拒收、`TypedRecords` / `encode_with_spec` 的动态格。
-- [ ] schema 驱动的 `Spec::Map` 格使用同一种键 varint（`0` 内联字符串，`n ≥ 1` 作用域 id）；schema 语法不变；编解码把可选作用域穿进 map 格；无作用域解码接受内联键、拒收 id 键。
-- [ ] 下游切换：fluxen/reflux 依赖钉与 golden、acc-wasm 重建并更新 Node golden、okm v2 依赖钉（okm 适配器不再 intern 冷键/溢出键——它的 `u16` 字典到上限时退回内联字符串而不是 `VocabularyExhausted`）。
-- [ ] 同步文档：ADR-0003 状态与决策 4–5、ADR-0006/0008/0010 的提及、README 层次与想法 6、`docs/internals/value-codec.md`。
+- [x] 作为 ADR-0014 的一部分在 `VERSION` 10 落地（Phase 11）：variant map 条目用同一个键 vint（`0` + 内联字符串，`n >= 1` 词表 id），编码是只读解析器，schema 驱动的 `map<V>` 格共用同一键语法，旧的 map 级 tag 分裂退役。
 
-## Phase 10 —— 通用值头字节携带载荷长度（ADR-0013）
+## Phase 10 —— variant 头字节携带载荷长度（ADR-0013；被 ADR-0014 吸收）
 
-- [ ] 每个通用值的头字节 `length << 4 | type`（载荷 0..14 内联，15 = 转义 varint）；载荷受限并要求正好读完；类型编号不变，0 留给 schema 值，11..15 空闲。
-- [ ] `str`/`bytes` 去掉内层长度 varint；`array`/`map` 去掉 count varint（由载荷长度定界）；map 条目使用 ADR-0012 的键语法。
-- [ ] 按头跳过：`access.rs` 的 `skip_any` 整值/整子树跳过；容器编码先对值树做尺寸预扫描算出载荷长度，头先写出、无临时拷贝。
-- [ ] 测试：14/15 内联/转义边界、内容与长度不符拒收、按头跳过嵌套子树、无内层长度的字符串、无 count 的容器、未知半字节访问器可跳过而解码拒收。
-- [ ] 与 Phase 9 同一批 `VERSION` 10 切换与文档同步（通用值 tag 表改头字节、通用值布局与字节示例）。
+- [x] 作为 ADR-0014 的一部分在 `VERSION` 10 落地（Phase 11）：每个 variant 值都用头字节 `payload_len << 4 | type`（0..14 内联，15 = 转义 vint），载荷长度受限并正好读完，`str`/`bytes`/`array`/`map` 去掉内层长度/count，`skip_variant` 按头跳过整棵子树。
+
+## Phase 11 —— 存储优先值模型，`VERSION` 10（ADR-0014）
+
+- [x] schema kind 0..25 及参数：null、bool、u8..u64、i8..i64、f32/f64、fixed_bytes(N)、uuid4/uuid7、vocab<W>、quant<P>、offset(base)、vint<W>、str、bytes、list<T>、map<V>、struct（带 `open` 标志）、variant、ref（kind 25）；定宽格大端；`Spec`/`Value`/JSON Schema/描述符同步。
+- [x] struct 文档布局：`定宽 | flags | 位图? | 可选定宽 | 根 variant 段 | 变长格`；退化布局（纯定宽无 flags；纯开放归一化为根 `variant`）；flags 位 optional/variable/variant-present；无逐区长度。
+- [x] variant 层：头字节 `payload_len << 4 | type`（类型 1 uint、2 int ZigZag vint、3 f64 BE、4 bool、5 null、6 str、7 bytes、8 array、9 map；0 留给 schema，10..15 空闲）；载荷边界校验；按头长度跳过。
+- [x] variant map 与类型化 `map<V>` 格的逐条目键（只读词表解析；跨形态重复检测；未知 id 与缺作用域拒收）；类型化 `list<T>`/`map<V>` 格带 `payload_len` 框与定宽元素打包。
+- [x] 类型化 collection：`[schema 值][容器 kind 字节][数据区]`；`TypedRecords` 是 struct schema 上的 array 情形；schema 词表引用改号为 kind 25。
+- [x] 测试：`crates/acc/tests/wire_v10.rs` 锁定 wire-format 参考字节与 v10 全部 kind；既有测试套件同步（typed records、transparent bytes、random access、schema vocab、vocab、JSON Schema）；`cargo test --offline` 与 `cargo clippy --offline --all-targets` 全绿。
+- [x] 文档同步：`docs/internals/wire-format.md` 成为唯一字节参考；`docs/internals/value-codec.md` 随 v9 格式删除；README/ADR-0012/0013/0014 与模块文档更新。
+- [ ] 下游切换：fluxen/reflux 依赖钉与 golden、`acc-wasm` 重建（`acc_wasm.wasm` + Node golden）、okm v2 依赖钉与适配器、`bindings/acc-py`，以及 ADR-0014 §5 列出的 okm 编码文档/ADR 搬到 acc。
 
 ## 阶段之外已落地
 

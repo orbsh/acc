@@ -182,8 +182,7 @@ fn write_field_in_place_only_when_the_width_matches() {
 
     let mut fixed = bytes.clone();
     assert!(
-        write_field_in_place(&spec, &mut fixed, "id", &Value::Bytes(vec![1, 2, 3]), None)
-            .is_err()
+        write_field_in_place(&spec, &mut fixed, "id", &Value::Bytes(vec![1, 2, 3]), None).is_err()
     );
     assert_eq!(fixed, bytes);
     assert!(

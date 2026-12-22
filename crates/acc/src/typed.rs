@@ -84,7 +84,10 @@ pub enum Spec {
     List(Box<Spec>),
     Map(Box<Spec>),
     /// Named fields; `open` allows a root variant segment (the open half of okm's documents).
-    Struct { fields: Vec<Field>, open: bool },
+    Struct {
+        fields: Vec<Field>,
+        open: bool,
+    },
     /// Self-describing value layer (variant): schema-less value bytes.
     Variant,
 }
@@ -223,15 +226,11 @@ impl Spec {
                     None => false,
                     Some(JsonValue::Bool(b)) => *b,
                     Some(_) => {
-                        return Err(Error::Value(
-                            "schema: \"open\" must be a boolean".into(),
-                        ));
+                        return Err(Error::Value("schema: \"open\" must be a boolean".into()));
                     }
                 };
-                let structural: Vec<(&String, &JsonValue)> = map
-                    .iter()
-                    .filter(|(k, _)| k.as_str() != "open")
-                    .collect();
+                let structural: Vec<(&String, &JsonValue)> =
+                    map.iter().filter(|(k, _)| k.as_str() != "open").collect();
                 if structural.len() != 1 {
                     return Err(Error::Value(
                         "schema: a compound descriptor names exactly one kind".into(),
@@ -436,7 +435,12 @@ pub(crate) fn fixed_width(spec: &Spec) -> Option<usize> {
         Spec::FixedBytes(n) => Some(*n),
         Spec::Uuid4 | Spec::Uuid7 => Some(16),
         Spec::Vocab(w) => Some(*w as usize),
-        Spec::Vint(_) | Spec::Str | Spec::Bytes | Spec::List(_) | Spec::Map(_) | Spec::Struct { .. }
+        Spec::Vint(_)
+        | Spec::Str
+        | Spec::Bytes
+        | Spec::List(_)
+        | Spec::Map(_)
+        | Spec::Struct { .. }
         | Spec::Variant => None,
     }
 }
@@ -887,9 +891,7 @@ pub(crate) fn encode_fixed_cell(spec: &Spec, value: &Value, w: &mut Writer) -> R
                         (1u64 << (8 * width)) - 1
                     };
                     if *u > max {
-                        return Err(Error::Value(format!(
-                            "vocab<{width}> id out of range"
-                        )));
+                        return Err(Error::Value(format!("vocab<{width}> id out of range")));
                     }
                     let bytes = u.to_be_bytes();
                     w.put_raw(&bytes[8 - width..]);
@@ -911,9 +913,9 @@ pub(crate) fn encode_fixed_cell(spec: &Spec, value: &Value, w: &mut Writer) -> R
         },
         Spec::Offset(base) => match value {
             Value::Int(v) => {
-                let delta = v.checked_sub(*base).ok_or_else(|| {
-                    Error::Value("offset: logical value out of range".into())
-                })?;
+                let delta = v
+                    .checked_sub(*base)
+                    .ok_or_else(|| Error::Value("offset: logical value out of range".into()))?;
                 let d = u32::try_from(delta)
                     .map_err(|_| Error::Value("offset: value outside base + u32 window".into()))?;
                 w.put_raw(&d.to_be_bytes());
@@ -1219,15 +1221,6 @@ pub(crate) fn skip_cell(spec: &Spec, r: &mut Reader<'_>, depth: usize) -> Result
     }
 }
 
-fn field_present(f: &Field, pairs: &[(String, Value)], bits: u64, bit_index: usize) -> bool {
-    if f.optional {
-        (bits & (1u64 << bit_index)) != 0
-    } else {
-        let _ = pairs;
-        true
-    }
-}
-
 /// Encode one struct document. `depth` counts nesting; the caller bounds nested docs with a
 /// `payload_len` cell wrapper.
 pub(crate) fn encode_document(
@@ -1291,9 +1284,7 @@ pub(crate) fn encode_document(
             }
         }
     }
-    let flexible = optional_count > 0
-        || fields.iter().any(|f| is_variable(&f.ty))
-        || open;
+    let flexible = optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
     // Fixed required section first.
     for f in fields {
         if !f.optional && fixed_width(&f.ty).is_some() {
@@ -1357,7 +1348,6 @@ pub(crate) fn encode_document(
             .ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
         encode_cell(&f.ty, v, w, depth + 1, vocab)?;
     }
-    let _ = (field_present, has_optional_present as u8);
     Ok(())
 }
 
@@ -1375,8 +1365,7 @@ pub(crate) fn decode_document(
     }
     validate_struct(fields, open)?;
     let optional_count = fields.iter().filter(|f| f.optional).count();
-    let flexible =
-        optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
+    let flexible = optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
     let mut values: Vec<Option<Value>> = vec![None; fields.len()];
     // Fixed required fields decode from byte 0 in declaration order.
     for (i, f) in fields.iter().enumerate() {
@@ -1494,11 +1483,24 @@ pub(crate) fn json_to_native_spec(spec: &Spec, v: &JsonValue) -> Result<Value, E
             JsonValue::Bool(b) => Value::Bool(*b),
             _ => return Err(Error::Value("expected bool".into())),
         },
-        Spec::U8 | Spec::U16 | Spec::U32 | Spec::U64 | Spec::Vint(_) | Spec::Vocab(_) => {
+        Spec::U8 | Spec::U16 | Spec::U32 | Spec::U64 | Spec::Vint(_) => {
             let u = v
                 .as_u64()
                 .ok_or_else(|| Error::Value("expected an unsigned integer".into()))?;
             Value::Uint(u)
+        }
+        Spec::Vocab(width) => {
+            if *width <= 8 {
+                let u = v
+                    .as_u64()
+                    .ok_or_else(|| Error::Value("expected an unsigned integer id".into()))?;
+                Value::Uint(u)
+            } else {
+                let s = v.as_str().ok_or_else(|| {
+                    Error::Value("expected a base64 string for a wide vocab id".into())
+                })?;
+                Value::Bytes(super::base64_decode(s)?)
+            }
         }
         Spec::I8 | Spec::I16 | Spec::I32 | Spec::I64 | Spec::Quant(_) | Spec::Offset(_) => {
             let i = v
@@ -1578,9 +1580,7 @@ pub(crate) fn native_to_json_spec(spec: &Spec, v: &Value) -> Result<JsonValue, E
         },
         Spec::Vocab(width) => match v {
             Value::Uint(u) => JsonValue::Number(Number::from(*u)),
-            Value::Bytes(b) if *width > 8 => {
-                JsonValue::String(super::base64_encode(b))
-            }
+            Value::Bytes(b) if *width > 8 => JsonValue::String(super::base64_encode(b)),
             _ => return Err(native_type_error("vocab id", v)),
         },
         Spec::I8 | Spec::I16 | Spec::I32 | Spec::I64 | Spec::Quant(_) | Spec::Offset(_) => {
@@ -1658,10 +1658,7 @@ fn native_kind(v: &Value) -> &'static str {
 }
 
 fn native_type_error(expected: &str, v: &Value) -> Error {
-    Error::Value(format!(
-        "expected {expected}, got {}",
-        native_kind(v)
-    ))
+    Error::Value(format!("expected {expected}, got {}", native_kind(v)))
 }
 
 // ---------------------------------------------------------------------------------------------

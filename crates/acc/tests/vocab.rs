@@ -52,8 +52,8 @@ fn maps_encode_known_keys_as_ids_and_unknown_keys_inline() {
         "attrs": {"class": ["card"], "type": "text"},
         "cold": 3
     });
-    let bytes = acc::encode_value_bytes_with_vocab(&value, &vocabs, VocabId(7))
-        .expect("encode with vocab");
+    let bytes =
+        acc::encode_value_bytes_with_vocab(&value, &vocabs, VocabId(7)).expect("encode with vocab");
     for name in ["slot", "attrs", "type", "class"] {
         assert!(
             !bytes.windows(name.len()).any(|w| w == name.as_bytes()),
@@ -66,8 +66,7 @@ fn maps_encode_known_keys_as_ids_and_unknown_keys_inline() {
     // Plain decoding refuses an id key when no scope is supplied.
     assert!(acc::decode_value_bytes(&bytes).is_err());
 
-    let back =
-        acc::decode_value_bytes_with_vocab(&bytes, &vocabs, VocabId(7)).expect("decode");
+    let back = acc::decode_value_bytes_with_vocab(&bytes, &vocabs, VocabId(7)).expect("decode");
     assert_eq!(back, value);
 }
 
@@ -78,8 +77,8 @@ fn scopes_are_separate_id_spaces() {
     one.intern("slot");
     vocabs.insert(one);
     let value = json!({"slot": 1});
-    let bytes = acc::encode_value_bytes_with_vocab(&value, &vocabs, VocabId(1))
-        .expect("encode scope 1");
+    let bytes =
+        acc::encode_value_bytes_with_vocab(&value, &vocabs, VocabId(1)).expect("encode scope 1");
 
     let other = Vocab::from_names(VocabId(2), ["other"]).expect("scope 2");
     vocabs.insert(other);
@@ -107,8 +106,7 @@ fn nested_maps_and_arrays_use_the_same_scope() {
         {"a": [{"b": {"c": 1}}], "d": null},
         {"a": [], "d": true}
     ]);
-    let bytes =
-        acc::encode_value_bytes_with_vocab(&value, &vocabs, VocabId(5)).expect("encode");
+    let bytes = acc::encode_value_bytes_with_vocab(&value, &vocabs, VocabId(5)).expect("encode");
     assert_eq!(
         acc::decode_value_bytes_with_vocab(&bytes, &vocabs, VocabId(5)).expect("decode"),
         value

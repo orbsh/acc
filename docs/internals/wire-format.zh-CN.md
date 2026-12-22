@@ -79,7 +79,7 @@ kind 字节 0..127（bit 7 只在 struct 字段的 kind 字节里是可选项，
 
 **定宽 kind** 是 0..17（null 宽 0；`vocab<W>` 宽 W；`quant` 宽 8；`offset` 宽 4；uuid 16；fixed_bytes N）。**变长 kind** 是 18..25（`vint`、`str`、`bytes`、`list`、`map`、`struct`、`variant`，以及展开后按目标 schema 的宽度分类的 `ref`）。
 
-**`struct` 载荷：** `field_count`（vint）、`struct_flags`（一字节：bit 0 = 该 schema 允许根 variant 段；bits 1..7 必须为 0），然后 `field_count` 个字段。一个字段 = 名字（`[len vint][UTF-8]`）、kind 字节（`optional 位 0x80 | kind id`）、再跟该 kind 的参数/嵌套 schema。限制：深度 64（`MAX_DEPTH`）、同 struct 内重复字段名拒收、每 struct 至多 64 个可选字段、宽度/参数必须合法。没有声明字段也没有开放半的 struct 归一化为根 `variant` schema；没有声明字段的 struct 不允许带开放半（归一化为根 `variant`）。
+**`struct` 载荷：** `field_count`（vint）、`struct_flags`（一字节：bit 0 = 该 schema 允许根 variant 段；bits 1..7 必须为 0），然后 `field_count` 个字段。一个字段 = 名字（`[len vint][UTF-8]`）、kind 字节（`optional 位 0x80 | kind id`）、再跟该 kind 的参数/嵌套 schema。限制：深度 64（`MAX_DEPTH`）、同 struct 内重复字段名拒收、每 struct 至多 64 个可选字段、宽度/参数必须合法。struct 至少需要一个声明字段；无 schema 的根用 `variant`（没有声明字段的 struct 拒收）。
 
 **`ref`（25）：** vint id，指向调用方声明的 schema 词表（`SchemaVocabs`，id 从 1 起，带外）。编码器根保持内联，可把嵌套复合节点替换成 ref；解码器在任意位置解析 ref（含根 ref）并要求已声明作用域；ref 展开为有限树；不可递归。
 
@@ -124,9 +124,9 @@ struct 根的文档（一个存储行，或嵌套 struct）是一串按固定顺
 
 规则：
 
-- **退化布局。** 定宽区可以为空（下一个存在的区域从字节 0 开始）。只有必填定宽字段的 struct 就是定宽区本身：无 flags 字节、无位图。根为 `variant` 的 schema（含没有声明字段的 struct）就是那一个 variant 值的字节：无 flags、无位图、无区域。flags 字节只在 schema 至少有一个声明字段且灵活（有可选字段、变长字段或开放根半）时存在。根开放半只允许在 struct schema 的 bit 0 置位时出现；否则 flags bit 2 必须为 0。
+- **退化布局。** 定宽区可以为空（下一个存在的区域从字节 0 开始）。只有必填定宽字段的 struct 就是定宽区本身：无 flags 字节、无位图。根为 `variant` 的 schema（没有声明字段的表）就是那一个 variant 值的字节：无 flags、无位图、无区域。flags 字节只在 schema 有声明字段且灵活（有可选字段、变长字段或开放根半）时存在。根开放半只允许在 struct schema 的 bit 0 置位时出现；否则 flags bit 2 必须为 0。
 - **定宽区与可选定宽。** 定宽字段偏移是 schema 常量：必填定宽字段宽度自字节 0 累加。可选定宽字段按存在者声明序打包；偏移由存在位图加 schema 宽度算出。缺席可选字段零字节。所有类别的可选字段（定宽、变长、`variant`）共用一个位图，按声明序，LSB 在前。
-- **根 variant 段。** 承载 struct 文档的开放半。默认在变长格之前：偏移靠 schema+位图算术（定宽宽度 + 在场可选定宽宽度），到达开放半不用读任何头，跳过靠它自己的头长度。放变长格之后是已记录的备选（两种都不需要区长度，因为变长格自定界；但后者每次打开开放半都要走一遍变长帧头）。
+- **根 variant 段。** 承载 struct 文档的开放半。默认在变长格之前：偏移靠 schema+位图算术（定宽宽度 + 在场可选定宽宽度），到达开放半不用读任何头，跳过靠它自己的头长度。放变长格之后是已记录的备选（两种都不需要区长度，因为变长格自定界；但后者每次打开开放半都要走一遍变长帧头）。原生 `acc::Value` API 把开放半表示成未声明字段的 variant map；解码出的根 variant 为 `Null` 表示开放半为空。
 - **变长格。** 对声明序里每个必填或在场的变长字段（按位图位），格字节为：
 
 | 声明 kind | 格字节 |
