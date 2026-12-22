@@ -38,9 +38,11 @@ pub fn acc_wire(input: TokenStream) -> TokenStream {
 }
 
 /// Direct Rust-type encoder/decoder for the v10 schema-driven typed layout: generates
-/// `TypedDocument` (root struct document) and `TypedCell` (nested `[payload_len][document]`)
-/// with the v10 region order and optimistic `payload_len` backfill. No JSON or `acc::Value`
-/// tree is built; `Option<T>` fields are optional, other fields required.
+/// `TypedDocumentFor<P>` / `TypedCellFor<P>` for every profile plus the default `TypedDocument`
+/// / `TypedCell` API (default: `compact`, varint unsigned ints) with the v10 region order and
+/// optimistic `payload_len` backfill. `#[acc(profile = "fixed")]` / `#[acc(profile = "compact")]`
+/// generate convenience methods for the fixed presets. No JSON or `acc::Value` tree is built;
+/// `Option<T>` fields are optional, other fields required.
 #[proc_macro_derive(AccTyped, attributes(acc))]
 pub fn acc_typed(input: TokenStream) -> TokenStream {
     let ast = parse_macro_input!(input as DeriveInput);

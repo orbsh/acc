@@ -556,54 +556,6 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
             }
         }
 
-        impl ::acc::TypedDocument for #ident {
-            fn typed_spec() -> ::acc::Spec {
-                <Self as ::acc::TypedDocumentFor<::acc::FixedProfile>>::typed_spec()
-            }
-            fn encode_typed_document(
-                &self,
-                __w: &mut ::acc::Writer,
-                __depth: usize,
-            ) -> ::core::result::Result<(), ::acc::Error> {
-                <Self as ::acc::TypedDocumentFor<::acc::FixedProfile>>::encode_typed_document(
-                    self, __w, __depth,
-                )
-            }
-            fn decode_typed_document(
-                __r: &mut ::acc::Reader<'_>,
-                __depth: usize,
-            ) -> ::core::result::Result<Self, ::acc::Error> {
-                <Self as ::acc::TypedDocumentFor<::acc::FixedProfile>>::decode_typed_document(
-                    __r, __depth,
-                )
-            }
-        }
-
-        impl ::acc::TypedCell for #ident {
-            const FIXED_WIDTH: ::core::option::Option<usize> =
-                <Self as ::acc::TypedCellFor<::acc::FixedProfile>>::FIXED_WIDTH;
-            fn typed_spec() -> ::acc::Spec {
-                <Self as ::acc::TypedCellFor<::acc::FixedProfile>>::typed_spec()
-            }
-            fn encode_typed_cell(
-                &self,
-                __w: &mut ::acc::Writer,
-                __depth: usize,
-            ) -> ::core::result::Result<(), ::acc::Error> {
-                <Self as ::acc::TypedCellFor<::acc::FixedProfile>>::encode_typed_cell(
-                    self, __w, __depth,
-                )
-            }
-            fn decode_typed_cell(
-                __r: &mut ::acc::Reader<'_>,
-                __depth: usize,
-            ) -> ::core::result::Result<Self, ::acc::Error> {
-                <Self as ::acc::TypedCellFor<::acc::FixedProfile>>::decode_typed_cell(
-                    __r, __depth,
-                )
-            }
-        }
-
         impl #ident {
             #(#profile_methods)*
         }

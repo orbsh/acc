@@ -2865,304 +2865,79 @@ impl Decode for TypedRecords {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Direct Rust-type encoding for the v10 typed layout
+// Default typed encoding API (the compact profile)
 //
-// The `AccTyped` derive generates `TypedDocument` (a root struct document) and `TypedCell`
-// (the same struct as a nested `[payload_len][document]` cell). Rust field values are written
-// directly into the destination `Writer`; no JSON tree and no `acc::Value` tree is built.
-// Container cells reserve one byte for `payload_len`, write children directly, then fill the
+// `TypedDocument` / `TypedCell` are convenience supertraits over the generic profile traits,
+// fixed to `DefaultProfile` (= `VintProfile`, the compact preset). The `AccTyped` derive
+// generates `TypedDocumentFor<P>` / `TypedCellFor<P>` for every profile and the blanket impls
+// below make every type usable through the default names. Rust field values are written
+// directly into the destination Writer; no JSON tree and no acc::Value tree is built.
+// Container cells reserve one byte for payload_len, write children directly, then fill the
 // vint in place (widening with one in-place shift only when the payload exceeds 127 bytes).
 // ---------------------------------------------------------------------------------------------
 
-/// A Rust value that encodes as one v10 typed cell (fixed cell, variable cell, or nested struct).
-pub trait TypedCell: Sized {
+/// A Rust value that encodes as one v10 typed cell under the default (`compact`) profile.
+pub trait TypedCell: TypedCellFor<DefaultProfile> {
     /// Fixed encoded width, or `None` for a self-delimiting variable cell.
-    const FIXED_WIDTH: Option<usize>;
+    const FIXED_WIDTH: Option<usize> = <Self as TypedCellFor<DefaultProfile>>::FIXED_WIDTH;
     /// The schema node this Rust type maps to.
-    fn typed_spec() -> Spec;
+    fn typed_spec() -> Spec {
+        <Self as TypedCellFor<DefaultProfile>>::typed_spec()
+    }
     /// Write one cell. Fixed kinds write their raw bytes; variable kinds write their complete
     /// self-delimiting cell (including any `payload_len` / length prefix).
-    fn encode_typed_cell(&self, w: &mut Writer, depth: usize) -> Result<(), Error>;
+    fn encode_typed_cell(&self, w: &mut Writer, depth: usize) -> Result<(), Error> {
+        <Self as TypedCellFor<DefaultProfile>>::encode_typed_cell(self, w, depth)
+    }
     /// Read one cell.
-    fn decode_typed_cell(r: &mut Reader<'_>, depth: usize) -> Result<Self, Error>;
+    fn decode_typed_cell(r: &mut Reader<'_>, depth: usize) -> Result<Self, Error> {
+        <Self as TypedCellFor<DefaultProfile>>::decode_typed_cell(r, depth)
+    }
 }
+impl<T: TypedCellFor<DefaultProfile>> TypedCell for T {}
 
-/// A Rust struct that encodes as a root v10 struct document (no outer `payload_len` frame).
-pub trait TypedDocument: Sized {
+/// A Rust struct that encodes as a root v10 struct document under the default (`compact`) profile.
+pub trait TypedDocument: TypedDocumentFor<DefaultProfile> {
     /// The generated struct schema.
-    fn typed_spec() -> Spec;
+    fn typed_spec() -> Spec {
+        <Self as TypedDocumentFor<DefaultProfile>>::typed_spec()
+    }
     /// Write this document's regions (`fixed | flags | bitmap | optional fixed | variable cells`).
-    fn encode_typed_document(&self, w: &mut Writer, depth: usize) -> Result<(), Error>;
+    fn encode_typed_document(&self, w: &mut Writer, depth: usize) -> Result<(), Error> {
+        <Self as TypedDocumentFor<DefaultProfile>>::encode_typed_document(self, w, depth)
+    }
     /// Read a document body from `r`.
-    fn decode_typed_document(r: &mut Reader<'_>, depth: usize) -> Result<Self, Error>;
+    fn decode_typed_document(r: &mut Reader<'_>, depth: usize) -> Result<Self, Error> {
+        <Self as TypedDocumentFor<DefaultProfile>>::decode_typed_document(r, depth)
+    }
 }
+impl<T: TypedDocumentFor<DefaultProfile>> TypedDocument for T {}
 
-/// Encode a generated Rust document as an unframed v10 typed document.
+/// Encode a generated Rust document as an unframed v10 typed document (default: compact).
 pub fn encode_typed_bytes<T: TypedDocument>(value: &T) -> Result<Vec<u8>, Error> {
-    let mut w = Writer::new();
-    value.encode_typed_document(&mut w, 1)?;
-    Ok(w.into_vec())
+    encode_typed_bytes_as::<T, DefaultProfile>(value)
 }
 
-/// Decode an unframed v10 typed document into its Rust type.
+/// Decode an unframed v10 typed document into its Rust type (default: compact).
 pub fn decode_typed_bytes<T: TypedDocument>(bytes: &[u8]) -> Result<T, Error> {
-    let mut r = Reader::new(bytes);
-    let value = T::decode_typed_document(&mut r, 1)?;
-    r.finish()?;
-    Ok(value)
+    decode_typed_bytes_as::<T, DefaultProfile>(bytes)
 }
 
-/// Encode one nested struct document as `[payload_len vint][document]` (the `TypedCell` form).
+/// Encode one nested struct document as `[payload_len vint][document]` (default: compact).
 pub fn encode_typed_document_cell<T: TypedDocument>(
     value: &T,
     w: &mut Writer,
     depth: usize,
 ) -> Result<(), Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "document: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    let pos = w.reserve_payload_len();
-    value.encode_typed_document(w, depth + 1)?;
-    w.finish_payload_len(pos)
+    encode_typed_document_cell_as::<T, DefaultProfile>(value, w, depth)
 }
 
-/// Decode one nested struct document cell `[payload_len vint][document]`.
+/// Decode one nested struct document cell `[payload_len vint][document]` (default: compact).
 pub fn decode_typed_document_cell<T: TypedDocument>(
     r: &mut Reader<'_>,
     depth: usize,
 ) -> Result<T, Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "document: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    let len = r.get_usize()?;
-    let payload = r.get_slice(len)?;
-    let mut pr = Reader::new(payload);
-    let value = T::decode_typed_document(&mut pr, depth + 1)?;
-    pr.finish()?;
-    Ok(value)
-}
-
-impl TypedCell for bool {
-    const FIXED_WIDTH: Option<usize> = Some(1);
-    fn typed_spec() -> Spec {
-        Spec::Bool
-    }
-    fn encode_typed_cell(&self, w: &mut Writer, _depth: usize) -> Result<(), Error> {
-        w.put_u8(u8::from(*self));
-        Ok(())
-    }
-    fn decode_typed_cell(r: &mut Reader<'_>, _depth: usize) -> Result<Self, Error> {
-        match r.get_u8()? {
-            0 => Ok(false),
-            1 => Ok(true),
-            b => Err(Error::Value(format!("invalid bool byte {b:#04x}"))),
-        }
-    }
-}
-
-macro_rules! typed_unsigned {
-    ($($t:ty => $spec:ident, $width:expr;)*) => {$(
-        impl TypedCell for $t {
-            const FIXED_WIDTH: Option<usize> = Some($width);
-            fn typed_spec() -> Spec {
-                Spec::$spec
-            }
-            fn encode_typed_cell(&self, w: &mut Writer, _depth: usize) -> Result<(), Error> {
-                w.put_raw(&self.to_be_bytes());
-                Ok(())
-            }
-            fn decode_typed_cell(r: &mut Reader<'_>, _depth: usize) -> Result<Self, Error> {
-                let bytes = r.get_slice($width)?;
-                let arr: [u8; $width] = bytes.try_into().map_err(|_| Error::Eof)?;
-                Ok(<$t>::from_be_bytes(arr))
-            }
-        }
-    )*};
-}
-typed_unsigned!(u16 => U16, 2; u32 => U32, 4; u64 => U64, 8;);
-
-impl TypedCell for u8 {
-    const FIXED_WIDTH: Option<usize> = Some(1);
-    fn typed_spec() -> Spec {
-        Spec::U8
-    }
-    fn encode_typed_cell(&self, w: &mut Writer, _depth: usize) -> Result<(), Error> {
-        w.put_u8(*self);
-        Ok(())
-    }
-    fn decode_typed_cell(r: &mut Reader<'_>, _depth: usize) -> Result<Self, Error> {
-        r.get_u8()
-    }
-}
-
-macro_rules! typed_signed {
-    ($($t:ty => $spec:ident, $width:expr;)*) => {$(
-        impl TypedCell for $t {
-            const FIXED_WIDTH: Option<usize> = Some($width);
-            fn typed_spec() -> Spec {
-                Spec::$spec
-            }
-            fn encode_typed_cell(&self, w: &mut Writer, _depth: usize) -> Result<(), Error> {
-                w.put_raw(&self.to_be_bytes());
-                Ok(())
-            }
-            fn decode_typed_cell(r: &mut Reader<'_>, _depth: usize) -> Result<Self, Error> {
-                let bytes = r.get_slice($width)?;
-                let arr: [u8; $width] = bytes.try_into().map_err(|_| Error::Eof)?;
-                Ok(<$t>::from_be_bytes(arr))
-            }
-        }
-    )*};
-}
-typed_signed!(i8 => I8, 1; i16 => I16, 2; i32 => I32, 4; i64 => I64, 8;);
-
-impl TypedCell for f32 {
-    const FIXED_WIDTH: Option<usize> = Some(4);
-    fn typed_spec() -> Spec {
-        Spec::F32
-    }
-    fn encode_typed_cell(&self, w: &mut Writer, _depth: usize) -> Result<(), Error> {
-        if !self.is_finite() {
-            return Err(Error::Value("non-finite float".into()));
-        }
-        w.put_f32_be(*self);
-        Ok(())
-    }
-    fn decode_typed_cell(r: &mut Reader<'_>, _depth: usize) -> Result<Self, Error> {
-        let f = r.get_f32_be()?;
-        if !f.is_finite() {
-            return Err(Error::Value("non-finite float".into()));
-        }
-        Ok(f)
-    }
-}
-
-impl TypedCell for f64 {
-    const FIXED_WIDTH: Option<usize> = Some(8);
-    fn typed_spec() -> Spec {
-        Spec::F64
-    }
-    fn encode_typed_cell(&self, w: &mut Writer, _depth: usize) -> Result<(), Error> {
-        if !self.is_finite() {
-            return Err(Error::Value("non-finite float".into()));
-        }
-        w.put_f64_be(*self);
-        Ok(())
-    }
-    fn decode_typed_cell(r: &mut Reader<'_>, _depth: usize) -> Result<Self, Error> {
-        let f = r.get_f64_be()?;
-        if !f.is_finite() {
-            return Err(Error::Value("non-finite float".into()));
-        }
-        Ok(f)
-    }
-}
-
-impl TypedCell for String {
-    const FIXED_WIDTH: Option<usize> = None;
-    fn typed_spec() -> Spec {
-        Spec::Str
-    }
-    fn encode_typed_cell(&self, w: &mut Writer, _depth: usize) -> Result<(), Error> {
-        w.put_str(self);
-        Ok(())
-    }
-    fn decode_typed_cell(r: &mut Reader<'_>, _depth: usize) -> Result<Self, Error> {
-        r.get_str()
-    }
-}
-
-impl<T: TypedCell> TypedCell for Vec<T> {
-    const FIXED_WIDTH: Option<usize> = None;
-    fn typed_spec() -> Spec {
-        Spec::List(Box::new(T::typed_spec()))
-    }
-    fn encode_typed_cell(&self, w: &mut Writer, depth: usize) -> Result<(), Error> {
-        if depth > MAX_DEPTH {
-            return Err(Error::Value(format!("nesting exceeds {MAX_DEPTH}")));
-        }
-        let pos = w.reserve_payload_len();
-        for item in self {
-            item.encode_typed_cell(w, depth + 1)?;
-        }
-        w.finish_payload_len(pos)
-    }
-    fn decode_typed_cell(r: &mut Reader<'_>, depth: usize) -> Result<Self, Error> {
-        if depth > MAX_DEPTH {
-            return Err(Error::Value(format!("nesting exceeds {MAX_DEPTH}")));
-        }
-        let len = r.get_usize()?;
-        let payload = r.get_slice(len)?;
-        let mut pr = Reader::new(payload);
-        let mut out = Vec::new();
-        if let Some(width) = T::FIXED_WIDTH {
-            if width == 0 {
-                return Err(Error::Value(
-                    "list<null> has no per-element width to count elements".into(),
-                ));
-            }
-            out.reserve(len / width);
-        }
-        while pr.remaining() > 0 {
-            out.push(T::decode_typed_cell(&mut pr, depth + 1)?);
-        }
-        pr.finish()?;
-        Ok(out)
-    }
-}
-
-impl<V: TypedCell> TypedCell for BTreeMap<String, V> {
-    const FIXED_WIDTH: Option<usize> = None;
-    fn typed_spec() -> Spec {
-        Spec::Map(Box::new(V::typed_spec()))
-    }
-    fn encode_typed_cell(&self, w: &mut Writer, depth: usize) -> Result<(), Error> {
-        if depth > MAX_DEPTH {
-            return Err(Error::Value(format!("nesting exceeds {MAX_DEPTH}")));
-        }
-        let pos = w.reserve_payload_len();
-        for (k, v) in self {
-            encode_map_key(k, w, None);
-            v.encode_typed_cell(w, depth + 1)?;
-        }
-        w.finish_payload_len(pos)
-    }
-    fn decode_typed_cell(r: &mut Reader<'_>, depth: usize) -> Result<Self, Error> {
-        if depth > MAX_DEPTH {
-            return Err(Error::Value(format!("nesting exceeds {MAX_DEPTH}")));
-        }
-        let len = r.get_usize()?;
-        let payload = r.get_slice(len)?;
-        let mut pr = Reader::new(payload);
-        let mut out = BTreeMap::new();
-        while pr.remaining() > 0 {
-            let key = decode_map_key(&mut pr, None)?;
-            if out.contains_key(&key) {
-                return Err(Error::Value(format!("duplicate map key {key:?}")));
-            }
-            let val = V::decode_typed_cell(&mut pr, depth + 1)?;
-            out.insert(key, val);
-        }
-        pr.finish()?;
-        Ok(out)
-    }
-}
-
-impl TypedCell for Value {
-    const FIXED_WIDTH: Option<usize> = None;
-    fn typed_spec() -> Spec {
-        Spec::Variant
-    }
-    fn encode_typed_cell(&self, w: &mut Writer, depth: usize) -> Result<(), Error> {
-        encode_variant(self, w, depth, None)
-    }
-    fn decode_typed_cell(r: &mut Reader<'_>, depth: usize) -> Result<Self, Error> {
-        decode_variant(r, depth, None)
-    }
+    decode_typed_document_cell_as::<T, DefaultProfile>(r, depth)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3199,6 +2974,9 @@ pub struct VintProfile;
 impl TypedProfile for VintProfile {
     const INT_ENCODING: IntEncoding = IntEncoding::Vint;
 }
+
+/// The default `AccTyped` profile: compact (varint unsigned ints).
+pub type DefaultProfile = VintProfile;
 
 /// One typed cell encoded under profile `P`.
 pub trait TypedCellFor<P: TypedProfile>: Sized {

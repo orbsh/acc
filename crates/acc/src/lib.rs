@@ -55,7 +55,7 @@ pub use access::{
 };
 pub use schema_vocab::{SchemaVocab, SchemaVocabs};
 pub use typed::{
-    Field, FixedProfile, IntEncoding, Spec, TypedCell, TypedCellFor, TypedDocument,
+    DefaultProfile, Field, FixedProfile, IntEncoding, Spec, TypedCell, TypedCellFor, TypedDocument,
     TypedDocumentFor, TypedProfile, TypedRecords, VintProfile, decode_typed_bytes,
     decode_typed_bytes_as, decode_typed_document_cell, decode_typed_document_cell_as,
     decode_value_with_spec, decode_with_spec, encode_typed_bytes, encode_typed_bytes_as,

@@ -267,7 +267,7 @@ fn document_level_profiles_generate_fixed_and_vint_layouts() {
         open: false,
     };
     assert_eq!(ProfileRow::typed_spec_fixed(), expected_fixed);
-    assert_eq!(ProfileRow::typed_spec(), expected_fixed);
+    assert_eq!(ProfileRow::typed_spec(), expected_compact);
 
     let fixed = row.encode_fixed().unwrap();
     let compact = row.encode_compact().unwrap();
@@ -294,4 +294,6 @@ fn document_level_profiles_generate_fixed_and_vint_layouts() {
         decode_typed_bytes_as::<ProfileRow, VintProfile>(&compact).unwrap(),
         row
     );
+    assert_eq!(encode_typed_bytes(&row).unwrap(), compact);
+    assert_eq!(decode_typed_bytes::<ProfileRow>(&compact).unwrap(), row);
 }
