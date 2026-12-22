@@ -1,4 +1,4 @@
-//! Random top-level field access over schema-driven rows.
+//! Random top-level field access over schema-driven rows (v10 regions).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -21,12 +21,15 @@ fn field(name: &str, ty: Spec, optional: bool) -> Field {
 }
 
 fn schema() -> Spec {
-    Spec::Struct(vec![
-        field("id", Spec::Bytes(Some(4)), false),
-        field("label", Spec::Str, false),
-        field("note", Spec::Str, true),
-        field("body", Spec::Dynamic, true),
-    ])
+    Spec::Struct {
+        fields: vec![
+            field("id", Spec::FixedBytes(4), false),
+            field("label", Spec::Str, false),
+            field("note", Spec::Str, true),
+            field("body", Spec::Variant, true),
+        ],
+        open: false,
+    }
 }
 
 fn map(pairs: Vec<(&str, Value)>) -> Value {
@@ -48,15 +51,18 @@ fn row() -> Value {
 fn field_spans_expose_the_row_layout() {
     let spec = schema();
     let bytes = encode_value_with_spec(&spec, &row(), None).expect("encode");
-    // bits (body present = bit 1) | id 4 raw bytes | label varint 2 + "hi" | body
-    assert_eq!(bytes[0], 0x02);
+    // id fixed at 0..4 | flags at 4 (bit0 optional present, bit1 variable present) = 0x03 |
+    // bitmap at 5 (body = bit 1) = 0x02 | label cell at 6, len 2 + "hi" | body variant.
+    assert_eq!(&bytes[..4], &[1, 2, 3, 4]);
+    assert_eq!(bytes[4], 0x03);
+    assert_eq!(bytes[5], 0x02);
     assert_eq!(
         field_span(&spec, &bytes, "id").expect("span"),
-        Some(acc::FieldSpan { offset: 1, len: 4 })
+        Some(acc::FieldSpan { offset: 0, len: 4 })
     );
     assert_eq!(
         field_span(&spec, &bytes, "label").expect("span"),
-        Some(acc::FieldSpan { offset: 5, len: 3 })
+        Some(acc::FieldSpan { offset: 6, len: 3 })
     );
     assert_eq!(field_span(&spec, &bytes, "note").expect("span"), None);
     let body = field_span(&spec, &bytes, "body")
@@ -65,8 +71,11 @@ fn field_spans_expose_the_row_layout() {
     assert_eq!(body.end(), bytes.len());
     assert!(field_span(&spec, &bytes, "missing").is_err());
 
-    // Required-only struct has no bitmap and starts at byte 0.
-    let plain = Spec::Struct(vec![field("id", Spec::Bytes(Some(2)), false)]);
+    // Required-only fixed struct: no flags byte and starts at byte 0.
+    let plain = Spec::Struct {
+        fields: vec![field("id", Spec::FixedBytes(2), false)],
+        open: false,
+    };
     let bytes = encode_value_with_spec(&plain, &map(vec![("id", Value::Bytes(vec![9, 8]))]), None)
         .expect("encode");
     assert_eq!(
@@ -121,19 +130,16 @@ fn replace_field_splices_only_that_field() {
     assert_eq!(decoded.get("id"), Some(&Value::Bytes(vec![1, 2, 3, 4])));
     assert_eq!(decoded.get("body").map(|v| v.is_object()), Some(true));
 
-    // Adding an absent optional field sets its presence bit and inserts it in field order.
     let added =
         replace_field(&spec, &bytes, "note", &Value::Str("x".into()), None).expect("add optional");
-    assert_eq!(added[0], 0x03);
     let decoded = decode_value_with_spec(&spec, &added, None).expect("decode");
     assert_eq!(decoded.get("note"), Some(&Value::Str("x".into())));
     assert_eq!(decoded.get("label"), Some(&Value::Str("hi".into())));
 
-    // Replacing a fixed bytes field keeps its span width.
     let id2 = replace_field(&spec, &bytes, "id", &Value::Bytes(vec![9, 9, 9, 9]), None)
         .expect("replace id");
     assert_eq!(id2.len(), bytes.len());
-    assert_eq!(id2[1..5], [9, 9, 9, 9]);
+    assert_eq!(id2[..4], [9, 9, 9, 9]);
 }
 
 #[test]
@@ -153,7 +159,6 @@ fn remove_optional_field_restores_the_previous_bytes() {
     assert!(decoded.get("body").is_none());
     assert_eq!(decoded.get("note"), Some(&Value::Str("x".into())));
     assert!(remove_field(&spec, &added, "id").is_err());
-    // Removing an already-absent optional is a no-op.
     assert_eq!(remove_field(&spec, &bytes, "note").expect("absent"), None);
 }
 
@@ -172,18 +177,15 @@ fn write_field_in_place_only_when_the_width_matches() {
         )
         .expect("patch")
     );
-    assert_eq!(&bytes[1..5], &[5, 6, 7, 8]);
-    assert_eq!(&bytes[..1], &before[..1]);
-    assert_eq!(&bytes[5..], &before[5..]);
+    assert_eq!(&bytes[..4], &[5, 6, 7, 8]);
+    assert_eq!(&bytes[4..], &before[4..]);
 
     let mut fixed = bytes.clone();
-    // A fixed-width cell refuses a short value at encode time.
     assert!(
         write_field_in_place(&spec, &mut fixed, "id", &Value::Bytes(vec![1, 2, 3]), None)
             .is_err()
     );
     assert_eq!(fixed, bytes);
-    // Variable-length label cannot be patched in place when its width changes.
     assert!(
         !write_field_in_place(
             &spec,

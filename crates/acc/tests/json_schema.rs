@@ -26,18 +26,25 @@ fn opt_field(name: &str, ty: Spec) -> Field {
     }
 }
 
+fn st(fields: Vec<Field>) -> Spec {
+    Spec::Struct {
+        fields,
+        open: false,
+    }
+}
+
 fn sample_spec() -> Spec {
-    Spec::Struct(vec![
+    st(vec![
         field("slot", Spec::Str),
-        opt_field("price", Spec::Uint),
-        field("attrs", Spec::Dynamic),
+        opt_field("price", Spec::U64),
+        field("attrs", Spec::Variant),
         field(
             "nested",
-            Spec::Struct(vec![opt_field("note", Spec::Str), field("ok", Spec::Bool)]),
+            st(vec![opt_field("note", Spec::Str), field("ok", Spec::Bool)]),
         ),
         field("tags", Spec::List(Box::new(Spec::Str))),
-        field("meta", Spec::Map(Box::new(Spec::Int))),
-        field("amount", Spec::Float),
+        field("meta", Spec::Map(Box::new(Spec::I64))),
+        field("amount", Spec::F64),
         field("maybe", Spec::Null),
     ])
 }
@@ -99,15 +106,16 @@ fn import_reads_order_required_and_optional_from_the_extensions() {
         "additionalProperties": false
     });
     let spec = Spec::from_json_schema(&schema).expect("import");
-    let Spec::Struct(fields) = spec else {
+    let Spec::Struct { fields, open } = spec else {
         panic!("expected struct");
     };
+    assert!(!open);
     let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["b", "a", "d", "m", "l"]);
     let opts: Vec<bool> = fields.iter().map(|f| f.optional).collect();
     assert_eq!(opts, [true, false, false, true, true]);
-    assert_eq!(fields[1].ty, Spec::Uint);
-    assert_eq!(fields[2].ty, Spec::Dynamic);
+    assert_eq!(fields[1].ty, Spec::U64);
+    assert_eq!(fields[2].ty, Spec::Variant);
     assert_eq!(fields[3].ty, Spec::Map(Box::new(Spec::Bool)));
     assert_eq!(fields[4].ty, Spec::List(Box::new(Spec::Null)));
 }
@@ -122,17 +130,15 @@ fn without_x_acc_order_properties_order_is_the_fallback() {
         },
         "required": ["a", "b"]
     });
-    let Spec::Struct(fields) = Spec::from_json_schema(&schema).expect("import") else {
+    let Spec::Struct { fields, .. } = Spec::from_json_schema(&schema).expect("import") else {
         panic!("expected struct");
     };
-    // JSON object order is the fallback: with `serde_json` preserve_order enabled
-    // the properties map keeps the order the JSON document wrote.
     let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["b", "a"]);
 }
 
 #[test]
-fn dynamic_accepts_true_empty_object_and_annotations_only() {
+fn variant_accepts_true_empty_object_and_annotations_only() {
     for schema in [
         json!(true),
         json!({}),
@@ -141,12 +147,12 @@ fn dynamic_accepts_true_empty_object_and_annotations_only() {
     ] {
         assert_eq!(
             Spec::from_json_schema(&schema).expect("import"),
-            Spec::Dynamic,
+            Spec::Variant,
             "schema {schema}"
         );
     }
     assert_eq!(
-        Spec::Dynamic.to_json_schema().expect("export"),
+        Spec::Variant.to_json_schema().expect("export"),
         Value::Bool(true)
     );
 }

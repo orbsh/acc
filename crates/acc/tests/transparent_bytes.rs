@@ -1,4 +1,4 @@
-//! Transparent `Bytes`, ordered maps, native `Value` codec, and out-of-band schema rows.
+//! Transparent bytes, ordered maps, native `Value` codec, and out-of-band schema rows (v10).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -8,8 +8,8 @@
 )]
 
 use acc::{
-    Decode, Encode, Field, Reader, Spec, Value, Vocab, VocabId, Writer, decode_value_with_spec,
-    decode_with_spec, encode_value_with_spec, encode_with_spec,
+    Decode, Encode, Field, Reader, Spec, Value, Vocab, VocabId, Writer,
+    decode_value_with_spec, decode_with_spec, encode_value_with_spec, encode_with_spec,
 };
 use serde_json::json;
 
@@ -18,6 +18,13 @@ fn field(name: &str, ty: Spec) -> Field {
         name: name.to_string(),
         ty,
         optional: false,
+    }
+}
+
+fn st(fields: Vec<Field>) -> Spec {
+    Spec::Struct {
+        fields,
+        open: false,
     }
 }
 
@@ -32,23 +39,24 @@ fn map(pairs: Vec<(&str, Value)>) -> Value {
 
 #[test]
 fn bytes_keep_fixed_width_and_variable_prefix() {
-    let spec = Spec::Struct(vec![
-        field("fixed", Spec::Bytes(Some(4))),
-        field("var", Spec::Bytes(None)),
+    let spec = st(vec![
+        field("fixed", Spec::FixedBytes(4)),
+        field("var", Spec::Bytes),
     ]);
     let value = map(vec![
         ("fixed", Value::Bytes(vec![1, 2, 3, 4])),
         ("var", Value::Bytes(b"hello".to_vec())),
     ]);
     let bytes = encode_value_with_spec(&spec, &value, None).expect("encode");
-    // field order: fixed's 4 raw bytes, then var's length (5) + b"hello".
+    // No optionals and no variables? `var` is a variable field -> flags byte follows fixed bytes.
+    // fixed's 4 raw bytes, flags 0x02 (variable present, no optional/root variant), then var len 5.
     assert_eq!(&bytes[..4], &[1, 2, 3, 4]);
-    assert_eq!(bytes[4], 5);
-    assert_eq!(&bytes[5..], b"hello");
+    assert_eq!(bytes[4], 0x02);
+    assert_eq!(bytes[5], 5);
+    assert_eq!(&bytes[6..], b"hello");
     let back = decode_value_with_spec(&spec, &bytes, None).expect("decode");
     assert_eq!(back, value);
 
-    // fixed width is checked on encode.
     let bad = map(vec![
         ("fixed", Value::Bytes(vec![1, 2, 3])),
         ("var", Value::Bytes(Vec::new())),
@@ -57,26 +65,26 @@ fn bytes_keep_fixed_width_and_variable_prefix() {
 }
 
 #[test]
-fn schema_carries_bytes_width() {
-    let variable = Spec::Bytes(None);
+fn schema_carries_bytes_width_and_kind_ids() {
+    let variable = Spec::Bytes;
     let mut w = Writer::new();
     variable.encode(&mut w).expect("encode var schema");
-    assert_eq!(w.into_vec(), vec![0x00, 11, 0x00]);
+    assert_eq!(w.into_vec(), vec![0x00, 20]);
 
-    let fixed = Spec::Bytes(Some(4));
+    let fixed = Spec::FixedBytes(4);
     let mut w = Writer::new();
     fixed.encode(&mut w).expect("encode fixed schema");
-    assert_eq!(w.into_vec(), vec![0x00, 11, 0x05]);
+    assert_eq!(w.into_vec(), vec![0x00, 12, 0x04]);
 
-    let mut r = Reader::new(&[0x00, 11, 0x05]);
+    let mut r = Reader::new(&[0x00, 12, 0x04]);
     assert_eq!(Spec::decode(&mut r).expect("decode fixed schema"), fixed);
 }
 
 #[test]
 fn native_ints_preserve_sign_and_zero() {
-    let spec = Spec::Struct(vec![
-        field("signed", Spec::Int),
-        field("unsigned", Spec::Uint),
+    let spec = st(vec![
+        field("signed", Spec::I64),
+        field("unsigned", Spec::U64),
     ]);
     let value = map(vec![
         ("signed", Value::Int(0)),
@@ -88,16 +96,16 @@ fn native_ints_preserve_sign_and_zero() {
         value
     );
 
-    let dyn_spec = Spec::Dynamic;
+    let variant_spec = Spec::Variant;
     for v in [
         Value::Int(0),
         Value::Uint(0),
         Value::Int(-5),
         Value::Uint(5),
     ] {
-        let bytes = encode_value_with_spec(&dyn_spec, &v, None).expect("encode dyn");
+        let bytes = encode_value_with_spec(&variant_spec, &v, None).expect("encode variant");
         assert_eq!(
-            decode_value_with_spec(&dyn_spec, &bytes, None).expect("decode dyn"),
+            decode_value_with_spec(&variant_spec, &bytes, None).expect("decode variant"),
             v
         );
     }
@@ -105,28 +113,28 @@ fn native_ints_preserve_sign_and_zero() {
 
 #[test]
 fn json_boundary_uses_base64_and_tagged_strings() {
-    // Base64 belongs to the JSON interchange path only.
-    let spec = Spec::Struct(vec![field("raw", Spec::Bytes(Some(4)))]);
+    let spec = st(vec![field("raw", Spec::FixedBytes(4))]);
     let value = json!({"raw": "AQIDBA=="});
     let bytes = encode_with_spec(&spec, &value, None).expect("json encode");
+    // fixed required 4 bytes followed by flags 0x00 (flexible? no: no optional/variable/open).
     assert_eq!(&bytes[..4], &[1, 2, 3, 4]);
     assert_eq!(
         decode_with_spec(&spec, &bytes, None).expect("json decode"),
         value
     );
 
-    let dyn_spec = Spec::Struct(vec![field("dyn", Spec::Dynamic)]);
+    let variant_spec = st(vec![field("dyn", Spec::Variant)]);
     let value = json!({"dyn": {"raw": "acc:bytes:3q2+7w==", "text": "hello"}});
-    let bytes = encode_with_spec(&dyn_spec, &value, None).expect("json encode dyn");
+    let bytes = encode_with_spec(&variant_spec, &value, None).expect("json encode variant");
     assert_eq!(
-        decode_with_spec(&dyn_spec, &bytes, None).expect("json decode dyn"),
+        decode_with_spec(&variant_spec, &bytes, None).expect("json decode variant"),
         value
     );
 }
 
 #[test]
 fn maps_keep_insertion_order_on_the_wire() {
-    let spec = Spec::Map(Box::new(Spec::Uint));
+    let spec = Spec::Map(Box::new(Spec::U64));
     let value = map(vec![
         ("z", Value::Uint(1)),
         ("a", Value::Uint(2)),
@@ -147,11 +155,16 @@ fn maps_keep_insertion_order_on_the_wire() {
 
 #[test]
 fn out_of_band_row_uses_map_vocabulary_without_schema_bytes() {
-    let spec = Spec::Struct(vec![
-        field("id", Spec::Bytes(Some(4))),
-        field("body", Spec::Dynamic),
+    let spec = st(vec![
+        field("id", Spec::FixedBytes(4)),
+        field("body", Spec::Variant),
     ]);
-    let mut vocab = Vocab::new(VocabId(1));
+    let mut table = Vocab::new(VocabId(1));
+    for name in ["name", "nested", "k"] {
+        table.intern(name);
+    }
+    let mut vocabs = acc::Vocabs::new();
+    vocabs.insert(table);
     let value = map(vec![
         ("id", Value::Bytes(vec![1, 2, 3, 4])),
         (
@@ -162,8 +175,9 @@ fn out_of_band_row_uses_map_vocabulary_without_schema_bytes() {
             ]),
         ),
     ]);
-    let bytes = encode_value_with_spec(&spec, &value, Some(&mut vocab)).expect("encode");
+    let bytes = encode_value_with_spec(&spec, &value, vocabs.get(VocabId(1))).expect("encode");
     assert_ne!(bytes.first(), Some(&0x00));
-    let back = decode_value_with_spec(&spec, &bytes, Some(&vocab)).expect("decode");
+    let back =
+        decode_value_with_spec(&spec, &bytes, vocabs.get(VocabId(1))).expect("decode");
     assert_eq!(back, value);
 }

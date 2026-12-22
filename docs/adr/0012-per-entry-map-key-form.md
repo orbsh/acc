@@ -2,7 +2,7 @@
 
 > **Languages:** English (primary) · [中文](0012-per-entry-map-key-form.zh-CN.md)
 
-**Status:** Proposed (2026-12-21) — design agreed in discussion; implementation pending (`VERSION` 9 → 10). Supersedes the map-level mode split of ADR-0003 (decisions 4 and 5's tag split) and retires `TAG_MAP_VOCAB`. The generic value head byte and container framing (no count; payload length delimits) are ADR-0013's; the key grammar below is unchanged.
+**Status:** Accepted (2026-12-21) — landed as part of ADR-0014 in `VERSION` 10 (`crates/acc/src/lib.rs` variant head byte; the key grammar is implemented in `crates/acc/src/lib.rs` and `crates/acc/src/typed.rs`; map-level tag split retired). Supersedes the map-level mode split of ADR-0003 (decisions 4 and 5's tag split) and retires `TAG_MAP_VOCAB`.
 
 ## Context
 

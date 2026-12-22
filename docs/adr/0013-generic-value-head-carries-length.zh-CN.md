@@ -2,7 +2,7 @@
 
 > **语言：** [English](0013-generic-value-head-carries-length.md)（主版本） · 中文
 
-**状态：** Proposed（2026-12-21）——设计；实现待做，与 ADR-0012 同批落在 `VERSION` 9 → 10 里。它调整 ADR-0012 的 map 框法（容器载荷由长度定界，不再带 count），并把通用值 tag 字节变成头字节；ADR-0012 的逐条目键语法不变。
+**状态：** Accepted（2026-12-21）——作为 ADR-0014 的一部分在 `VERSION` 10 落地（`crates/acc/src/lib.rs` 的 variant 头字节 `payload_len << 4 | type`，转义 `0xF0 | type` + vint；载荷边界校验；`skip_variant` 按头字节跳过整棵子树）。吸收 ADR-0012 的 map 框法：容器载荷由长度定界，不再带 count；逐条目键语法不变。
 
 ## 背景
 

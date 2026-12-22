@@ -3,7 +3,7 @@
 //! A schema vocabulary is a scoped table mapping numeric ids to compound `Spec` trees, the
 //! schema counterpart of the map-key vocabulary in `vocab.rs`. It never travels on the wire:
 //! the consuming site names the scope by its [`VocabId`] and the codec reads or resolves a
-//! reference kind (schema kind 10) as a varint id. This registry is a separate namespace from
+//! reference kind (schema kind 25) as a vint id. This registry is a separate namespace from
 //! the map-key vocabulary, so key names and schema ids cannot collide under one scope id.
 
 use std::collections::HashMap;

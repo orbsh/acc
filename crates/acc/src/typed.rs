@@ -1,59 +1,55 @@
-//! Schema-bearing typed records (ADR-0002).
+//! Schema-bearing documents and typed collections for the v10 storage-first value model.
 //!
-//! A batch is `[schema][row count][row]*`. The schema is a `Spec` tree encoded as a first-class
-//! acc value: tag 0 followed by the compact schema grammar (kind bytes, field names, an optional
-//! bit on struct field kinds; kind 10 is a reference into a caller-owned schema vocabulary,
-//! ADR-0007). Rows are JSON objects keyed by field name, written positionally in declaration
-//! order with no per-cell type tag, and every struct carries a presence bitmap over its optional
-//! fields.
+//! A schema is a first-class acc value: tag 0 (`TAG_SCHEMA`) followed by the compact schema
+//! grammar (kinds 0..25, ADR-0014). A struct document is one byte string of ordered regions:
+//! fixed fields, flags byte, presence bitmap, optional fixed fields, root variant segment, and
+//! variable cells. A typed collection embeds its schema at the header and then the container
+//! kind byte and data area (`TypedRecords` is the array case over a struct schema).
 
-use serde_json::{Map, Number, Value};
+use serde_json::{Map, Number, Value as JsonValue};
 use std::collections::BTreeSet;
 
 use super::schema_vocab::{SchemaVocab, SchemaVocabs};
+use super::value::Value;
 use super::{
-    Decode, Encode, Error, Reader, TAG_SCHEMA, Vocab, VocabId, Vocabs, Writer, decode_value,
-    decode_value_vocab, encode_value, encode_value_vocab, read_bits, write_bits,
+    Decode, Encode, Error, MAX_DEPTH, Reader, TAG_SCHEMA, Vocab, VocabId, Vocabs, Writer,
+    decode_map_key, decode_variant, encode_map_key, encode_variant, json_to_variant_value,
+    skip_variant, variant_value_to_json,
 };
 
-const KIND_NULL: u8 = 0;
-const KIND_BOOL: u8 = 1;
-const KIND_INT: u8 = 2;
-const KIND_UINT: u8 = 3;
-const KIND_FLOAT: u8 = 4;
-const KIND_STR: u8 = 5;
-const KIND_DYNAMIC: u8 = 6;
-const KIND_LIST: u8 = 7;
-const KIND_MAP: u8 = 8;
-const KIND_STRUCT: u8 = 9;
-/// A reference to a schema in the declared schema vocabulary: a varint id follows (ADR-0007).
-const KIND_REF: u8 = 10;
-/// Transparent bytes: schema carries a width code (`0` variable-length with a length prefix,
-/// `n+1` fixed `n` bytes with no prefix). acc never interprets the content.
-const KIND_BYTES: u8 = 11;
+pub(crate) const KIND_NULL: u8 = 0;
+pub(crate) const KIND_BOOL: u8 = 1;
+pub(crate) const KIND_U8: u8 = 2;
+pub(crate) const KIND_U16: u8 = 3;
+pub(crate) const KIND_U32: u8 = 4;
+pub(crate) const KIND_U64: u8 = 5;
+pub(crate) const KIND_I8: u8 = 6;
+pub(crate) const KIND_I16: u8 = 7;
+pub(crate) const KIND_I32: u8 = 8;
+pub(crate) const KIND_I64: u8 = 9;
+pub(crate) const KIND_F32: u8 = 10;
+pub(crate) const KIND_F64: u8 = 11;
+pub(crate) const KIND_FIXED_BYTES: u8 = 12;
+pub(crate) const KIND_UUID4: u8 = 13;
+pub(crate) const KIND_UUID7: u8 = 14;
+pub(crate) const KIND_VOCAB: u8 = 15;
+pub(crate) const KIND_QUANT: u8 = 16;
+pub(crate) const KIND_OFFSET: u8 = 17;
+pub(crate) const KIND_VINT: u8 = 18;
+pub(crate) const KIND_STR: u8 = 19;
+pub(crate) const KIND_BYTES: u8 = 20;
+pub(crate) const KIND_LIST: u8 = 21;
+pub(crate) const KIND_MAP: u8 = 22;
+pub(crate) const KIND_STRUCT: u8 = 23;
+pub(crate) const KIND_VARIANT: u8 = 24;
+pub(crate) const KIND_REF: u8 = 25;
 /// Bit 7 of a struct field's kind byte marks the field optional; the low 7 bits are the kind id.
-const OPTIONAL_BIT: u8 = 0x80;
+pub(crate) const OPTIONAL_BIT: u8 = 0x80;
 
-fn kind_id(spec: &Spec) -> u8 {
-    match spec {
-        Spec::Null => KIND_NULL,
-        Spec::Bool => KIND_BOOL,
-        Spec::Int => KIND_INT,
-        Spec::Uint => KIND_UINT,
-        Spec::Float => KIND_FLOAT,
-        Spec::Str => KIND_STR,
-        Spec::Dynamic => KIND_DYNAMIC,
-        Spec::List(_) => KIND_LIST,
-        Spec::Map(_) => KIND_MAP,
-        Spec::Struct(_) => KIND_STRUCT,
-        Spec::Bytes(_) => KIND_BYTES,
-    }
-}
+/// Container kind byte of a typed collection.
+const CONTAINER_ARRAY: u8 = 0x01;
 
-/// Maximum nesting depth of a schema tree and of the values that follow it.
-pub const MAX_DEPTH: usize = 64;
-
-/// One field of a `struct`: a name, a kind and whether it is optional.
+/// One field of a struct: a name, a kind and whether it is optional.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field {
     pub name: String,
@@ -61,128 +57,218 @@ pub struct Field {
     pub optional: bool,
 }
 
-/// A runtime type descriptor. Encoded as a generic acc value:
-///
-/// - simple kinds are strings: `"null"`, `"bool"`, `"int"`, `"uint"`, `"float"`, `"str"`, `"dyn"`;
-/// - `{"list": <spec>}`, `{"map": <spec>}` (string keys);
-/// - `{"struct": [{"name": <str>, "type": <spec>, "optional": true}...]}` (`optional` only when true).
+/// A runtime type descriptor (schema kind, ADR-0014).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Spec {
     Null,
     Bool,
-    /// Signed integer: zigzag varint.
-    Int,
-    /// Unsigned integer: prefix-monotonic varint. (ADR-0011)
-    Uint,
-    /// f64 little-endian.
-    Float,
-    /// Length varint plus UTF-8 bytes.
+    U8,
+    U16,
+    U32,
+    U64,
+    I8,
+    I16,
+    I32,
+    I64,
+    F32,
+    F64,
+    FixedBytes(usize),
+    Uuid4,
+    Uuid7,
+    Vocab(u8),
+    Quant(u8),
+    Offset(i64),
+    Vint(u8),
     Str,
-    /// Transparent bytes. `None` = variable length (varint prefix + bytes); `Some(n)` = fixed
-    /// `n` bytes at the position the schema gives, with no prefix. acc does not interpret content;
-    /// the consumer owns the type. JSON cells hold standard base64.
-    Bytes(Option<usize>),
-    /// The generic value layer, type tag included.
-    Dynamic,
+    Bytes,
     List(Box<Spec>),
-    /// String keys, values of the inner spec.
     Map(Box<Spec>),
-    Struct(Vec<Field>),
+    /// Named fields; `open` allows a root variant segment (the open half of okm's documents).
+    Struct { fields: Vec<Field>, open: bool },
+    /// Self-describing value layer (variant): schema-less value bytes.
+    Variant,
 }
 
 impl Spec {
-    /// Render the descriptor as a generic value.
-    pub fn to_value(&self) -> Result<Value, Error> {
+    /// A closed struct with no open root half.
+    pub fn structure(fields: Vec<Field>) -> Spec {
+        Spec::Struct {
+            fields,
+            open: false,
+        }
+    }
+
+    /// Render the descriptor as a generic JSON value (display/interchange form, not wire).
+    pub fn to_value(&self) -> Result<JsonValue, Error> {
         self.to_value_at(1)
     }
 
-    fn to_value_at(&self, depth: usize) -> Result<Value, Error> {
+    fn to_value_at(&self, depth: usize) -> Result<JsonValue, Error> {
         if depth > MAX_DEPTH {
             return Err(Error::Value(format!("schema: nesting exceeds {MAX_DEPTH}")));
         }
         Ok(match self {
-            Spec::Null => Value::String("null".into()),
-            Spec::Bool => Value::String("bool".into()),
-            Spec::Int => Value::String("int".into()),
-            Spec::Uint => Value::String("uint".into()),
-            Spec::Float => Value::String("float".into()),
-            Spec::Str => Value::String("str".into()),
-            Spec::Bytes(None) => Value::String("bytes".into()),
-            Spec::Bytes(Some(n)) => {
+            Spec::Null => JsonValue::String("null".into()),
+            Spec::Bool => JsonValue::String("bool".into()),
+            Spec::U8 => JsonValue::String("u8".into()),
+            Spec::U16 => JsonValue::String("u16".into()),
+            Spec::U32 => JsonValue::String("u32".into()),
+            Spec::U64 => JsonValue::String("u64".into()),
+            Spec::I8 => JsonValue::String("i8".into()),
+            Spec::I16 => JsonValue::String("i16".into()),
+            Spec::I32 => JsonValue::String("i32".into()),
+            Spec::I64 => JsonValue::String("i64".into()),
+            Spec::F32 => JsonValue::String("f32".into()),
+            Spec::F64 => JsonValue::String("f64".into()),
+            Spec::FixedBytes(n) => {
                 let mut m = Map::new();
-                m.insert("bytes".into(), Value::Number(Number::from(*n as u64)));
-                Value::Object(m)
+                m.insert(
+                    "fixed_bytes".into(),
+                    JsonValue::Number(Number::from(*n as u64)),
+                );
+                JsonValue::Object(m)
             }
-            Spec::Dynamic => Value::String("dyn".into()),
+            Spec::Uuid4 => JsonValue::String("uuid4".into()),
+            Spec::Uuid7 => JsonValue::String("uuid7".into()),
+            Spec::Vocab(w) => {
+                let mut m = Map::new();
+                m.insert("vocab".into(), JsonValue::Number(Number::from(*w)));
+                JsonValue::Object(m)
+            }
+            Spec::Quant(p) => {
+                let mut m = Map::new();
+                m.insert("quant".into(), JsonValue::Number(Number::from(*p)));
+                JsonValue::Object(m)
+            }
+            Spec::Offset(base) => {
+                let mut m = Map::new();
+                m.insert("offset".into(), JsonValue::Number(Number::from(*base)));
+                JsonValue::Object(m)
+            }
+            Spec::Vint(w) => {
+                let mut m = Map::new();
+                m.insert("vint".into(), JsonValue::Number(Number::from(*w)));
+                JsonValue::Object(m)
+            }
+            Spec::Str => JsonValue::String("str".into()),
+            Spec::Bytes => JsonValue::String("bytes".into()),
+            Spec::Variant => JsonValue::String("variant".into()),
             Spec::List(inner) => {
                 let mut m = Map::new();
                 m.insert("list".into(), inner.to_value_at(depth + 1)?);
-                Value::Object(m)
+                JsonValue::Object(m)
             }
             Spec::Map(inner) => {
                 let mut m = Map::new();
                 m.insert("map".into(), inner.to_value_at(depth + 1)?);
-                Value::Object(m)
+                JsonValue::Object(m)
             }
-            Spec::Struct(fields) => {
-                check_fields(fields)?;
+            Spec::Struct { fields, open } => {
+                validate_struct(fields, *open)?;
                 let mut out = Vec::with_capacity(fields.len());
                 for f in fields {
                     let mut m = Map::new();
-                    m.insert("name".into(), Value::String(f.name.clone()));
+                    m.insert("name".into(), JsonValue::String(f.name.clone()));
                     m.insert("type".into(), f.ty.to_value_at(depth + 1)?);
                     if f.optional {
-                        m.insert("optional".into(), Value::Bool(true));
+                        m.insert("optional".into(), JsonValue::Bool(true));
                     }
-                    out.push(Value::Object(m));
+                    out.push(JsonValue::Object(m));
                 }
                 let mut root = Map::new();
-                root.insert("struct".into(), Value::Array(out));
-                Value::Object(root)
+                root.insert("struct".into(), JsonValue::Array(out));
+                if *open {
+                    root.insert("open".into(), JsonValue::Bool(true));
+                }
+                JsonValue::Object(root)
             }
         })
     }
 
-    /// Read a descriptor from a generic value.
-    pub fn from_value(v: &Value) -> Result<Spec, Error> {
+    /// Read a descriptor from the JSON display form.
+    pub fn from_value(v: &JsonValue) -> Result<Spec, Error> {
         Self::from_value_at(v, 1)
     }
 
-    fn from_value_at(v: &Value, depth: usize) -> Result<Spec, Error> {
+    fn from_value_at(v: &JsonValue, depth: usize) -> Result<Spec, Error> {
         if depth > MAX_DEPTH {
             return Err(Error::Value(format!("schema: nesting exceeds {MAX_DEPTH}")));
         }
         match v {
-            Value::String(s) => match s.as_str() {
+            JsonValue::String(s) => match s.as_str() {
                 "null" => Ok(Spec::Null),
                 "bool" => Ok(Spec::Bool),
-                "int" => Ok(Spec::Int),
-                "uint" => Ok(Spec::Uint),
-                "float" => Ok(Spec::Float),
+                "u8" => Ok(Spec::U8),
+                "u16" => Ok(Spec::U16),
+                "u32" => Ok(Spec::U32),
+                "u64" => Ok(Spec::U64),
+                "uint" => Ok(Spec::U64),
+                "i8" => Ok(Spec::I8),
+                "i16" => Ok(Spec::I16),
+                "i32" => Ok(Spec::I32),
+                "i64" => Ok(Spec::I64),
+                "int" => Ok(Spec::I64),
+                "f32" => Ok(Spec::F32),
+                "f64" => Ok(Spec::F64),
+                "float" => Ok(Spec::F64),
+                "uuid4" => Ok(Spec::Uuid4),
+                "uuid7" => Ok(Spec::Uuid7),
                 "str" => Ok(Spec::Str),
-                "bytes" => Ok(Spec::Bytes(None)),
-                "dyn" => Ok(Spec::Dynamic),
+                "bytes" => Ok(Spec::Bytes),
+                "variant" | "dyn" => Ok(Spec::Variant),
                 other => Err(Error::Value(format!("schema: unknown type {other:?}"))),
             },
-            Value::Object(map) => {
-                if map.len() != 1 {
+            JsonValue::Object(map) => {
+                let open = match map.get("open") {
+                    None => false,
+                    Some(JsonValue::Bool(b)) => *b,
+                    Some(_) => {
+                        return Err(Error::Value(
+                            "schema: \"open\" must be a boolean".into(),
+                        ));
+                    }
+                };
+                let structural: Vec<(&String, &JsonValue)> = map
+                    .iter()
+                    .filter(|(k, _)| k.as_str() != "open")
+                    .collect();
+                if structural.len() != 1 {
                     return Err(Error::Value(
                         "schema: a compound descriptor names exactly one kind".into(),
                     ));
                 }
-                let Some((kind, body)) = map.iter().next() else {
+                let Some((kind, body)) = structural.first().copied() else {
                     return Err(Error::Value("schema: empty descriptor".into()));
                 };
                 match kind.as_str() {
                     "list" => Ok(Spec::List(Box::new(Spec::from_value_at(body, depth + 1)?))),
                     "map" => Ok(Spec::Map(Box::new(Spec::from_value_at(body, depth + 1)?))),
-                    "bytes" => {
+                    "fixed_bytes" | "bytes" => {
                         let n = body.as_u64().ok_or_else(|| {
-                            Error::Value("schema: \"bytes\" width must be an unsigned integer".into())
+                            Error::Value("schema: bytes width must be an unsigned integer".into())
                         })?;
-                        Ok(Spec::Bytes(Some(usize::try_from(n).map_err(|_| {
+                        Ok(Spec::FixedBytes(usize::try_from(n).map_err(|_| {
                             Error::Value("schema: bytes width overflows usize".into())
-                        })?)))
+                        })?))
+                    }
+                    "vocab" | "quant" | "vint" => {
+                        let n = body.as_u64().ok_or_else(|| {
+                            Error::Value(format!("schema: \"{kind}\" must be an unsigned integer"))
+                        })?;
+                        let n = u8::try_from(n).map_err(|_| {
+                            Error::Value(format!("schema: \"{kind}\" parameter overflows u8"))
+                        })?;
+                        match kind.as_str() {
+                            "vocab" => Ok(Spec::Vocab(n)),
+                            "quant" => Ok(Spec::Quant(n)),
+                            _ => Ok(Spec::Vint(n)),
+                        }
+                    }
+                    "offset" => {
+                        let base = body.as_i64().ok_or_else(|| {
+                            Error::Value("schema: \"offset\" base must be a signed integer".into())
+                        })?;
+                        Ok(Spec::Offset(base))
                     }
                     "struct" => {
                         let arr = body.as_array().ok_or_else(|| {
@@ -229,8 +315,9 @@ impl Spec {
                             })?;
                             fields.push(Field { name, ty, optional });
                         }
-                        check_fields(&fields)?;
-                        Ok(Spec::Struct(fields))
+                        let spec = Spec::Struct { fields, open };
+                        validate_spec(&spec)?;
+                        Ok(spec)
                     }
                     other => Err(Error::Value(format!(
                         "schema: unknown compound kind {other:?}"
@@ -266,8 +353,135 @@ pub(crate) fn check_fields(fields: &[Field]) -> Result<(), Error> {
     Ok(())
 }
 
+fn validate_struct(fields: &[Field], open: bool) -> Result<(), Error> {
+    if fields.is_empty() {
+        return Err(Error::Value(
+            "schema: a struct needs at least one declared field; use variant for a schema-less root"
+                .into(),
+        ));
+    }
+    let _ = open;
+    check_fields(fields)
+}
+
+pub(crate) fn validate_spec(spec: &Spec) -> Result<(), Error> {
+    validate_spec_at(spec, 1)
+}
+
+fn validate_spec_at(spec: &Spec, depth: usize) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!("schema: nesting exceeds {MAX_DEPTH}")));
+    }
+    match spec {
+        Spec::FixedBytes(n) => {
+            if *n == 0 {
+                return Err(Error::Value(
+                    "schema: fixed_bytes width must be at least 1".into(),
+                ));
+            }
+            Ok(())
+        }
+        Spec::Vocab(w) => {
+            if !matches!(w, 1 | 2 | 4 | 8 | 16) {
+                return Err(Error::Value(format!(
+                    "schema: vocab width must be one of 1, 2, 4, 8, 16 (got {w})"
+                )));
+            }
+            Ok(())
+        }
+        Spec::Vint(w) => {
+            if !matches!(w, 2 | 4 | 8) {
+                return Err(Error::Value(format!(
+                    "schema: vint width must be one of 2, 4, 8 (got {w})"
+                )));
+            }
+            Ok(())
+        }
+        Spec::List(inner) | Spec::Map(inner) => {
+            if matches!(spec, Spec::List(_)) && fixed_width(inner) == Some(0) {
+                return Err(Error::Value(
+                    "schema: list<null> has no per-element width to count elements".into(),
+                ));
+            }
+            validate_spec_at(inner, depth + 1)
+        }
+        Spec::Struct { fields, open } => {
+            validate_struct(fields, *open)?;
+            for f in fields {
+                validate_spec_at(&f.ty, depth + 1)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn spec_depth(spec: &Spec) -> usize {
+    match spec {
+        Spec::List(inner) | Spec::Map(inner) => 1 + spec_depth(inner),
+        Spec::Struct { fields, .. } => {
+            1 + fields.iter().map(|f| spec_depth(&f.ty)).max().unwrap_or(0)
+        }
+        _ => 1,
+    }
+}
+
+pub(crate) fn fixed_width(spec: &Spec) -> Option<usize> {
+    match spec {
+        Spec::Null => Some(0),
+        Spec::Bool | Spec::U8 | Spec::I8 => Some(1),
+        Spec::U16 | Spec::I16 => Some(2),
+        Spec::U32 | Spec::I32 | Spec::F32 | Spec::Offset(_) => Some(4),
+        Spec::U64 | Spec::I64 | Spec::F64 | Spec::Quant(_) => Some(8),
+        Spec::FixedBytes(n) => Some(*n),
+        Spec::Uuid4 | Spec::Uuid7 => Some(16),
+        Spec::Vocab(w) => Some(*w as usize),
+        Spec::Vint(_) | Spec::Str | Spec::Bytes | Spec::List(_) | Spec::Map(_) | Spec::Struct { .. }
+        | Spec::Variant => None,
+    }
+}
+
+pub(crate) fn is_variable(spec: &Spec) -> bool {
+    fixed_width(spec).is_none()
+}
+
+fn kind_id(spec: &Spec) -> u8 {
+    match spec {
+        Spec::Null => KIND_NULL,
+        Spec::Bool => KIND_BOOL,
+        Spec::U8 => KIND_U8,
+        Spec::U16 => KIND_U16,
+        Spec::U32 => KIND_U32,
+        Spec::U64 => KIND_U64,
+        Spec::I8 => KIND_I8,
+        Spec::I16 => KIND_I16,
+        Spec::I32 => KIND_I32,
+        Spec::I64 => KIND_I64,
+        Spec::F32 => KIND_F32,
+        Spec::F64 => KIND_F64,
+        Spec::FixedBytes(_) => KIND_FIXED_BYTES,
+        Spec::Uuid4 => KIND_UUID4,
+        Spec::Uuid7 => KIND_UUID7,
+        Spec::Vocab(_) => KIND_VOCAB,
+        Spec::Quant(_) => KIND_QUANT,
+        Spec::Offset(_) => KIND_OFFSET,
+        Spec::Vint(_) => KIND_VINT,
+        Spec::Str => KIND_STR,
+        Spec::Bytes => KIND_BYTES,
+        Spec::List(_) => KIND_LIST,
+        Spec::Map(_) => KIND_MAP,
+        Spec::Struct { .. } => KIND_STRUCT,
+        Spec::Variant => KIND_VARIANT,
+    }
+}
+
+fn is_compound(spec: &Spec) -> bool {
+    matches!(spec, Spec::List(_) | Spec::Map(_) | Spec::Struct { .. })
+}
+
 impl Encode for Spec {
     fn encode(&self, w: &mut Writer) -> Result<(), Error> {
+        validate_spec(self)?;
         w.put_u8(TAG_SCHEMA);
         write_spec(self, false, w, 1, None, false)
     }
@@ -287,14 +501,14 @@ impl Decode for Spec {
 
 impl Spec {
     /// Encode the schema with its root inline and nested compound nodes referenced when they
-    /// match a table entry of the declared schema-vocabulary scope (ADR-0007). Scalars are never
-    /// referenced (a ref is two bytes, a scalar is one).
+    /// match a table entry of the declared schema-vocabulary scope (ADR-0007).
     pub fn encode_with_schema_vocab(
         &self,
         w: &mut Writer,
         schemas: &SchemaVocabs,
         id: VocabId,
     ) -> Result<(), Error> {
+        validate_spec(self)?;
         let vocab = schemas
             .get(id)
             .ok_or_else(|| super::vocab::scope_error(id))?;
@@ -302,9 +516,8 @@ impl Spec {
         write_spec(self, false, w, 1, Some(vocab), false)
     }
 
-    /// Decode a schema that may contain references (kind 10), resolving them in the declared
-    /// schema-vocabulary scope. The root may be a reference too; the encoder only writes refs
-    /// for nested nodes, so a root ref is accepted from foreign producers.
+    /// Decode a schema that may contain references (kind 25), resolving them in the declared
+    /// schema-vocabulary scope.
     pub fn decode_with_schema_vocab(
         r: &mut Reader<'_>,
         schemas: &SchemaVocabs,
@@ -321,41 +534,6 @@ impl Spec {
         }
         decode_schema_spec(r, 1, Some(vocab))
     }
-}
-
-pub(crate) fn validate_spec(spec: &Spec) -> Result<(), Error> {
-    validate_spec_at(spec, 1)
-}
-
-fn validate_spec_at(spec: &Spec, depth: usize) -> Result<(), Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!("schema: nesting exceeds {MAX_DEPTH}")));
-    }
-    match spec {
-        Spec::List(inner) | Spec::Map(inner) => validate_spec_at(inner, depth + 1),
-        Spec::Struct(fields) => {
-            check_fields(fields)?;
-            for f in fields {
-                validate_spec_at(&f.ty, depth + 1)?;
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
-pub(crate) fn spec_depth(spec: &Spec) -> usize {
-    match spec {
-        Spec::List(inner) | Spec::Map(inner) => 1 + spec_depth(inner),
-        Spec::Struct(fields) => {
-            1 + fields.iter().map(|f| spec_depth(&f.ty)).max().unwrap_or(0)
-        }
-        _ => 1,
-    }
-}
-
-fn is_compound(spec: &Spec) -> bool {
-    matches!(spec, Spec::List(_) | Spec::Map(_) | Spec::Struct(_))
 }
 
 fn write_spec(
@@ -375,9 +553,7 @@ fn write_spec(
         && let Some(id) = vocab.id_of(spec)
     {
         if depth + spec_depth(spec) - 1 > MAX_DEPTH {
-            return Err(Error::Value(format!(
-                "schema: nesting exceeds {MAX_DEPTH}"
-            )));
+            return Err(Error::Value(format!("schema: nesting exceeds {MAX_DEPTH}")));
         }
         let mut code = KIND_REF;
         if optional {
@@ -393,23 +569,36 @@ fn write_spec(
     }
     w.put_u8(code);
     match spec {
-        Spec::Bytes(width) => {
-            let code = match width {
-                None => 0u64,
-                Some(n) => u64::try_from(*n)
-                    .ok()
-                    .and_then(|x| x.checked_add(1))
-                    .ok_or_else(|| Error::Value("schema: bytes width overflows u64".into()))?,
-            };
-            w.put_varint(code);
+        Spec::FixedBytes(n) => {
+            w.put_usize(*n);
+            Ok(())
+        }
+        Spec::Vocab(width) => {
+            w.put_usize(usize::from(*width));
+            Ok(())
+        }
+        Spec::Quant(p) => {
+            w.put_usize(usize::from(*p));
+            Ok(())
+        }
+        Spec::Offset(base) => {
+            w.put_zigzag(*base);
+            Ok(())
+        }
+        Spec::Vint(width) => {
+            w.put_usize(usize::from(*width));
             Ok(())
         }
         Spec::List(inner) | Spec::Map(inner) => {
             write_spec(inner, false, w, depth + 1, schemas, true)
         }
-        Spec::Struct(fields) => {
-            check_fields(fields)?;
+        Spec::Struct { fields, open } => {
+            validate_struct(fields, *open)?;
+            if depth == 1 {
+                validate_spec_at(spec, depth)?;
+            }
             w.put_usize(fields.len());
+            w.put_u8(u8::from(*open));
             for f in fields {
                 w.put_str(&f.name);
                 write_spec(&f.ty, f.optional, w, depth + 1, schemas, true)?;
@@ -456,37 +645,79 @@ fn decode_schema_kind(
     if depth > MAX_DEPTH {
         return Err(Error::Value(format!("schema: nesting exceeds {MAX_DEPTH}")));
     }
-    match kind {
-        KIND_NULL => Ok(Spec::Null),
-        KIND_BOOL => Ok(Spec::Bool),
-        KIND_INT => Ok(Spec::Int),
-        KIND_UINT => Ok(Spec::Uint),
-        KIND_FLOAT => Ok(Spec::Float),
-        KIND_STR => Ok(Spec::Str),
-        KIND_DYNAMIC => Ok(Spec::Dynamic),
-        KIND_LIST => Ok(Spec::List(Box::new(decode_schema_spec(
-            r,
-            depth + 1,
-            schemas,
-        )?))),
-        KIND_MAP => Ok(Spec::Map(Box::new(decode_schema_spec(
-            r,
-            depth + 1,
-            schemas,
-        )?))),
-        KIND_BYTES => {
-            let code = r.get_varint()?;
-            let width = if code == 0 {
-                None
-            } else {
-                Some(usize::try_from(code - 1).map_err(|_| {
-                    Error::Value("schema: bytes width overflows usize".into())
-                })?)
-            };
-            Ok(Spec::Bytes(width))
+    let spec = match kind {
+        KIND_NULL => Spec::Null,
+        KIND_BOOL => Spec::Bool,
+        KIND_U8 => Spec::U8,
+        KIND_U16 => Spec::U16,
+        KIND_U32 => Spec::U32,
+        KIND_U64 => Spec::U64,
+        KIND_I8 => Spec::I8,
+        KIND_I16 => Spec::I16,
+        KIND_I32 => Spec::I32,
+        KIND_I64 => Spec::I64,
+        KIND_F32 => Spec::F32,
+        KIND_F64 => Spec::F64,
+        KIND_FIXED_BYTES => {
+            let n = r.get_usize()?;
+            if n == 0 {
+                return Err(Error::Value(
+                    "schema: fixed_bytes width must be at least 1".into(),
+                ));
+            }
+            Spec::FixedBytes(n)
         }
+        KIND_UUID4 => Spec::Uuid4,
+        KIND_UUID7 => Spec::Uuid7,
+        KIND_VOCAB => {
+            let w = r.get_usize()?;
+            let w = u8::try_from(w)
+                .map_err(|_| Error::Value("schema: vocab width overflows u8".into()))?;
+            if !matches!(w, 1 | 2 | 4 | 8 | 16) {
+                return Err(Error::Value(format!(
+                    "schema: vocab width must be one of 1, 2, 4, 8, 16 (got {w})"
+                )));
+            }
+            Spec::Vocab(w)
+        }
+        KIND_QUANT => {
+            let p = r.get_usize()?;
+            Spec::Quant(
+                u8::try_from(p)
+                    .map_err(|_| Error::Value("schema: quant precision overflows u8".into()))?,
+            )
+        }
+        KIND_OFFSET => Spec::Offset(r.get_zigzag()?),
+        KIND_VINT => {
+            let w = r.get_usize()?;
+            let w = u8::try_from(w)
+                .map_err(|_| Error::Value("schema: vint width overflows u8".into()))?;
+            if !matches!(w, 2 | 4 | 8) {
+                return Err(Error::Value(format!(
+                    "schema: vint width must be one of 2, 4, 8 (got {w})"
+                )));
+            }
+            Spec::Vint(w)
+        }
+        KIND_STR => Spec::Str,
+        KIND_BYTES => Spec::Bytes,
+        KIND_LIST => Spec::List(Box::new(decode_schema_spec(r, depth + 1, schemas)?)),
+        KIND_MAP => Spec::Map(Box::new(decode_schema_spec(r, depth + 1, schemas)?)),
         KIND_STRUCT => {
             let count = r.get_usize()?;
+            if count == 0 {
+                return Err(Error::Value(
+                    "schema: a struct needs at least one declared field; use variant for a schema-less root"
+                        .into(),
+                ));
+            }
+            let flags = r.get_u8()?;
+            if flags & !0x01 != 0 {
+                return Err(Error::Value(format!(
+                    "schema: struct flags has reserved bits set ({flags:#04x})"
+                )));
+            }
+            let open = flags & 0x01 != 0;
             let mut fields = Vec::with_capacity(count.min(r.remaining()));
             for _ in 0..count {
                 let name = r.get_str()?;
@@ -494,13 +725,12 @@ fn decode_schema_kind(
                 fields.push(Field { name, ty, optional });
             }
             check_fields(&fields)?;
-            Ok(Spec::Struct(fields))
+            Spec::Struct { fields, open }
         }
+        KIND_VARIANT => Spec::Variant,
         KIND_REF => {
             let vocab = schemas.ok_or_else(|| {
-                Error::Value(
-                    "schema references (kind 10) need a schema vocabulary scope".into(),
-                )
+                Error::Value("schema references (kind 25) need a schema vocabulary scope".into())
             })?;
             let id = r.get_varint()?;
             if id == 0 {
@@ -518,65 +748,1070 @@ fn decode_schema_kind(
             if depth + spec_depth(spec) - 1 > MAX_DEPTH {
                 return Err(Error::Value(format!("schema: nesting exceeds {MAX_DEPTH}")));
             }
-            Ok(spec.clone())
+            return Ok(spec.clone());
         }
-        other => Err(Error::Value(format!("schema: unknown kind id {other}"))),
+        other => return Err(Error::Value(format!("schema: unknown kind id {other}"))),
+    };
+    if matches!(spec, Spec::List(ref inner) if fixed_width(inner) == Some(0)) {
+        return Err(Error::Value(
+            "schema: list<null> has no per-element width to count elements".into(),
+        ));
+    }
+    Ok(spec)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fixed-width and variable-width cells
+// ---------------------------------------------------------------------------------------------
+
+pub(crate) fn encode_fixed_cell(spec: &Spec, value: &Value, w: &mut Writer) -> Result<(), Error> {
+    match spec {
+        Spec::Null => match value {
+            Value::Null => Ok(()),
+            other => Err(native_type_error("null", other)),
+        },
+        Spec::Bool => match value {
+            Value::Bool(b) => {
+                w.put_u8(u8::from(*b));
+                Ok(())
+            }
+            other => Err(native_type_error("bool", other)),
+        },
+        Spec::U8 => match value {
+            Value::Uint(u) if *u <= u8::MAX as u64 => {
+                w.put_u8(*u as u8);
+                Ok(())
+            }
+            Value::Uint(_) => Err(Error::Value("u8 out of range".into())),
+            other => Err(native_type_error("u8", other)),
+        },
+        Spec::U16 => match value {
+            Value::Uint(u) if *u <= u16::MAX as u64 => {
+                w.put_raw(&(*u as u16).to_be_bytes());
+                Ok(())
+            }
+            Value::Uint(_) => Err(Error::Value("u16 out of range".into())),
+            other => Err(native_type_error("u16", other)),
+        },
+        Spec::U32 => match value {
+            Value::Uint(u) if *u <= u32::MAX as u64 => {
+                w.put_raw(&(*u as u32).to_be_bytes());
+                Ok(())
+            }
+            Value::Uint(_) => Err(Error::Value("u32 out of range".into())),
+            other => Err(native_type_error("u32", other)),
+        },
+        Spec::U64 => match value {
+            Value::Uint(u) => {
+                w.put_raw(&u.to_be_bytes());
+                Ok(())
+            }
+            other => Err(native_type_error("u64", other)),
+        },
+        Spec::I8 => match value {
+            Value::Int(i) if *i >= i8::MIN as i64 && *i <= i8::MAX as i64 => {
+                w.put_u8((*i as i8) as u8);
+                Ok(())
+            }
+            Value::Int(_) => Err(Error::Value("i8 out of range".into())),
+            other => Err(native_type_error("i8", other)),
+        },
+        Spec::I16 => match value {
+            Value::Int(i) if *i >= i16::MIN as i64 && *i <= i16::MAX as i64 => {
+                w.put_raw(&(*i as i16).to_be_bytes());
+                Ok(())
+            }
+            Value::Int(_) => Err(Error::Value("i16 out of range".into())),
+            other => Err(native_type_error("i16", other)),
+        },
+        Spec::I32 => match value {
+            Value::Int(i) if *i >= i32::MIN as i64 && *i <= i32::MAX as i64 => {
+                w.put_raw(&(*i as i32).to_be_bytes());
+                Ok(())
+            }
+            Value::Int(_) => Err(Error::Value("i32 out of range".into())),
+            other => Err(native_type_error("i32", other)),
+        },
+        Spec::I64 => match value {
+            Value::Int(i) => {
+                w.put_raw(&i.to_be_bytes());
+                Ok(())
+            }
+            other => Err(native_type_error("i64", other)),
+        },
+        Spec::F32 => match value {
+            Value::Float(f) if f.is_finite() => {
+                w.put_f32_be(*f as f32);
+                Ok(())
+            }
+            Value::Float(_) => Err(Error::Value("non-finite float".into())),
+            other => Err(native_type_error("f32", other)),
+        },
+        Spec::F64 => match value {
+            Value::Float(f) if f.is_finite() => {
+                w.put_f64_be(*f);
+                Ok(())
+            }
+            Value::Float(_) => Err(Error::Value("non-finite float".into())),
+            other => Err(native_type_error("f64", other)),
+        },
+        Spec::FixedBytes(n) => match value {
+            Value::Bytes(b) if b.len() == *n => {
+                w.put_raw(b);
+                Ok(())
+            }
+            Value::Bytes(b) => Err(Error::Value(format!(
+                "fixed_bytes needs {n} byte(s), got {}",
+                b.len()
+            ))),
+            other => Err(native_type_error("bytes", other)),
+        },
+        Spec::Uuid4 | Spec::Uuid7 => match value {
+            Value::Bytes(b) if b.len() == 16 => {
+                w.put_raw(b);
+                Ok(())
+            }
+            Value::Bytes(b) => Err(Error::Value(format!(
+                "uuid needs 16 bytes, got {}",
+                b.len()
+            ))),
+            other => Err(native_type_error("bytes", other)),
+        },
+        Spec::Vocab(width) => {
+            let width = *width as usize;
+            match value {
+                Value::Uint(u) if width <= 8 => {
+                    let max = if width == 8 {
+                        u64::MAX
+                    } else {
+                        (1u64 << (8 * width)) - 1
+                    };
+                    if *u > max {
+                        return Err(Error::Value(format!(
+                            "vocab<{width}> id out of range"
+                        )));
+                    }
+                    let bytes = u.to_be_bytes();
+                    w.put_raw(&bytes[8 - width..]);
+                    Ok(())
+                }
+                Value::Bytes(b) if b.len() == width => {
+                    w.put_raw(b);
+                    Ok(())
+                }
+                other => Err(native_type_error("vocab id", other)),
+            }
+        }
+        Spec::Quant(_) => match value {
+            Value::Int(i) => {
+                w.put_raw(&i.to_be_bytes());
+                Ok(())
+            }
+            other => Err(native_type_error("quant (scaled i64)", other)),
+        },
+        Spec::Offset(base) => match value {
+            Value::Int(v) => {
+                let delta = v.checked_sub(*base).ok_or_else(|| {
+                    Error::Value("offset: logical value out of range".into())
+                })?;
+                let d = u32::try_from(delta)
+                    .map_err(|_| Error::Value("offset: value outside base + u32 window".into()))?;
+                w.put_raw(&d.to_be_bytes());
+                Ok(())
+            }
+            other => Err(native_type_error("offset (i64)", other)),
+        },
+        _ => Err(Error::Value("schema: not a fixed-width kind".into())),
     }
 }
 
-/// A record batch whose schema travels in its header: `[schema][row count][row]*`.
-///
-/// Each row is a JSON object keyed by the top-level struct's field names. An optional field is
-/// present if and only if its key is in the object; decoding omits absent optional keys.
+pub(crate) fn decode_fixed_cell(spec: &Spec, r: &mut Reader<'_>) -> Result<Value, Error> {
+    match spec {
+        Spec::Null => Ok(Value::Null),
+        Spec::Bool => match r.get_u8()? {
+            0 => Ok(Value::Bool(false)),
+            1 => Ok(Value::Bool(true)),
+            b => Err(Error::Value(format!("invalid bool byte {b:#04x}"))),
+        },
+        Spec::U8 => Ok(Value::Uint(r.get_u8()? as u64)),
+        Spec::U16 => {
+            let bytes = r.get_slice(2)?;
+            let arr: [u8; 2] = bytes.try_into().map_err(|_| Error::Eof)?;
+            Ok(Value::Uint(u16::from_be_bytes(arr) as u64))
+        }
+        Spec::U32 => {
+            let bytes = r.get_slice(4)?;
+            let arr: [u8; 4] = bytes.try_into().map_err(|_| Error::Eof)?;
+            Ok(Value::Uint(u32::from_be_bytes(arr) as u64))
+        }
+        Spec::U64 => {
+            let bytes = r.get_slice(8)?;
+            let arr: [u8; 8] = bytes.try_into().map_err(|_| Error::Eof)?;
+            Ok(Value::Uint(u64::from_be_bytes(arr)))
+        }
+        Spec::I8 => Ok(Value::Int(r.get_u8()? as i8 as i64)),
+        Spec::I16 => {
+            let bytes = r.get_slice(2)?;
+            let arr: [u8; 2] = bytes.try_into().map_err(|_| Error::Eof)?;
+            Ok(Value::Int(i16::from_be_bytes(arr) as i64))
+        }
+        Spec::I32 => {
+            let bytes = r.get_slice(4)?;
+            let arr: [u8; 4] = bytes.try_into().map_err(|_| Error::Eof)?;
+            Ok(Value::Int(i32::from_be_bytes(arr) as i64))
+        }
+        Spec::I64 => {
+            let bytes = r.get_slice(8)?;
+            let arr: [u8; 8] = bytes.try_into().map_err(|_| Error::Eof)?;
+            Ok(Value::Int(i64::from_be_bytes(arr)))
+        }
+        Spec::F32 => {
+            let f = r.get_f32_be()?;
+            if !f.is_finite() {
+                return Err(Error::Value("non-finite float".into()));
+            }
+            Ok(Value::Float(f as f64))
+        }
+        Spec::F64 => {
+            let f = r.get_f64_be()?;
+            if !f.is_finite() {
+                return Err(Error::Value("non-finite float".into()));
+            }
+            Ok(Value::Float(f))
+        }
+        Spec::FixedBytes(n) => Ok(Value::Bytes(r.get_slice(*n)?.to_vec())),
+        Spec::Uuid4 | Spec::Uuid7 => Ok(Value::Bytes(r.get_slice(16)?.to_vec())),
+        Spec::Vocab(width) => {
+            let w = *width as usize;
+            let bytes = r.get_slice(w)?;
+            if w <= 8 {
+                let mut u = 0u64;
+                for &b in bytes {
+                    u = (u << 8) | b as u64;
+                }
+                Ok(Value::Uint(u))
+            } else {
+                Ok(Value::Bytes(bytes.to_vec()))
+            }
+        }
+        Spec::Quant(_) => {
+            let bytes = r.get_slice(8)?;
+            let arr: [u8; 8] = bytes.try_into().map_err(|_| Error::Eof)?;
+            Ok(Value::Int(i64::from_be_bytes(arr)))
+        }
+        Spec::Offset(base) => {
+            let bytes = r.get_slice(4)?;
+            let arr: [u8; 4] = bytes.try_into().map_err(|_| Error::Eof)?;
+            let delta = u32::from_be_bytes(arr) as i64;
+            Ok(Value::Int(base.checked_add(delta).ok_or_else(|| {
+                Error::Value("offset: logical value overflows i64".into())
+            })?))
+        }
+        _ => Err(Error::Value("schema: not a fixed-width kind".into())),
+    }
+}
+
+/// Encode one cell as it appears in a document field, list element or map value: fixed kinds
+/// write raw bytes; variable kinds write their self-delimiting cell bytes.
+pub(crate) fn encode_cell(
+    spec: &Spec,
+    value: &Value,
+    w: &mut Writer,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!("nesting exceeds {MAX_DEPTH}")));
+    }
+    if fixed_width(spec).is_some() {
+        return encode_fixed_cell(spec, value, w);
+    }
+    match spec {
+        Spec::Str => match value {
+            Value::Str(s) => {
+                w.put_usize(s.len());
+                w.put_raw(s.as_bytes());
+                Ok(())
+            }
+            other => Err(native_type_error("a string", other)),
+        },
+        Spec::Bytes => match value {
+            Value::Bytes(b) => {
+                w.put_usize(b.len());
+                w.put_raw(b);
+                Ok(())
+            }
+            other => Err(native_type_error("bytes", other)),
+        },
+        Spec::Vint(width) => match value {
+            Value::Uint(u) => {
+                let bits = (*width as u32) * 8;
+                if bits < 64 && *u >= (1u64 << bits) {
+                    return Err(Error::Value(format!("vint<{width}> out of range")));
+                }
+                w.put_varint(*u);
+                Ok(())
+            }
+            other => Err(native_type_error("unsigned integer", other)),
+        },
+        Spec::List(inner) => match value {
+            Value::List(items) => {
+                let mut p = Writer::new();
+                if let Some(width) = fixed_width(inner) {
+                    if width == 0 {
+                        return Err(Error::Value(
+                            "list<null> has no per-element width to count elements".into(),
+                        ));
+                    }
+                    for item in items {
+                        encode_fixed_cell(inner, item, &mut p)?;
+                    }
+                } else {
+                    for item in items {
+                        encode_cell(inner, item, &mut p, depth + 1, vocab)?;
+                    }
+                }
+                w.put_usize(p.as_slice().len());
+                w.put_raw(p.as_slice());
+                Ok(())
+            }
+            other => Err(native_type_error("an array", other)),
+        },
+        Spec::Map(inner) => match value {
+            Value::Map(pairs) => {
+                let mut seen = BTreeSet::new();
+                let mut p = Writer::new();
+                for (k, v) in pairs {
+                    if !seen.insert(k.as_str()) {
+                        return Err(Error::Value(format!("duplicate map key {k:?}")));
+                    }
+                    encode_map_key(k, &mut p, vocab);
+                    encode_cell(inner, v, &mut p, depth + 1, vocab)?;
+                }
+                w.put_usize(p.as_slice().len());
+                w.put_raw(p.as_slice());
+                Ok(())
+            }
+            other => Err(native_type_error("an object", other)),
+        },
+        Spec::Struct { fields, open } => {
+            let mut p = Writer::new();
+            encode_document(fields, *open, value, &mut p, depth + 1, vocab)?;
+            w.put_usize(p.as_slice().len());
+            w.put_raw(p.as_slice());
+            Ok(())
+        }
+        Spec::Variant => encode_variant(value, w, depth, vocab),
+        _ => Err(Error::Value("schema: not a variable-width kind".into())),
+    }
+}
+
+pub(crate) fn decode_cell(
+    spec: &Spec,
+    r: &mut Reader<'_>,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<Value, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!("nesting exceeds {MAX_DEPTH}")));
+    }
+    if fixed_width(spec).is_some() {
+        return decode_fixed_cell(spec, r);
+    }
+    match spec {
+        Spec::Str => {
+            let n = r.get_usize()?;
+            let bytes = r.get_slice(n)?;
+            let s = std::str::from_utf8(bytes)
+                .map_err(|e| Error::Utf8(e.to_string()))?
+                .to_owned();
+            Ok(Value::Str(s))
+        }
+        Spec::Bytes => {
+            let n = r.get_usize()?;
+            Ok(Value::Bytes(r.get_slice(n)?.to_vec()))
+        }
+        Spec::Vint(width) => {
+            let u = r.get_varint()?;
+            let bits = (*width as u32) * 8;
+            if bits < 64 && u >= (1u64 << bits) {
+                return Err(Error::Value(format!("vint<{width}> out of range")));
+            }
+            Ok(Value::Uint(u))
+        }
+        Spec::List(inner) => {
+            let len = r.get_usize()?;
+            let payload = r.get_slice(len)?;
+            let mut pr = Reader::new(payload);
+            let mut items = Vec::new();
+            if let Some(width) = fixed_width(inner) {
+                if width == 0 {
+                    return Err(Error::Value(
+                        "list<null> has no per-element width to count elements".into(),
+                    ));
+                }
+                if !len.is_multiple_of(width) {
+                    return Err(Error::Value(format!(
+                        "list cell payload length {len} is not a multiple of element width {width}"
+                    )));
+                }
+                while pr.remaining() > 0 {
+                    items.push(decode_fixed_cell(inner, &mut pr)?);
+                }
+            } else {
+                while pr.remaining() > 0 {
+                    items.push(decode_cell(inner, &mut pr, depth + 1, vocab)?);
+                }
+            }
+            pr.finish()?;
+            Ok(Value::List(items))
+        }
+        Spec::Map(inner) => {
+            let len = r.get_usize()?;
+            let payload = r.get_slice(len)?;
+            let mut pr = Reader::new(payload);
+            let mut pairs = Vec::new();
+            let mut seen = BTreeSet::new();
+            while pr.remaining() > 0 {
+                let key = decode_map_key(&mut pr, vocab)?;
+                if !seen.insert(key.clone()) {
+                    return Err(Error::Value(format!("duplicate map key {key:?}")));
+                }
+                let val = decode_cell(inner, &mut pr, depth + 1, vocab)?;
+                pairs.push((key, val));
+            }
+            pr.finish()?;
+            Ok(Value::Map(pairs))
+        }
+        Spec::Struct { fields, open } => {
+            let len = r.get_usize()?;
+            let payload = r.get_slice(len)?;
+            let mut pr = Reader::new(payload);
+            let val = decode_document(fields, *open, &mut pr, depth + 1, vocab)?;
+            pr.finish()?;
+            Ok(val)
+        }
+        Spec::Variant => decode_variant(r, depth, vocab),
+        _ => Err(Error::Value("schema: not a variable-width kind".into())),
+    }
+}
+
+pub(crate) fn skip_cell(spec: &Spec, r: &mut Reader<'_>, depth: usize) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!("nesting exceeds {MAX_DEPTH}")));
+    }
+    if let Some(width) = fixed_width(spec) {
+        let _ = r.get_slice(width)?;
+        return Ok(());
+    }
+    match spec {
+        Spec::Str | Spec::Bytes | Spec::List(_) | Spec::Map(_) | Spec::Struct { .. } => {
+            let n = r.get_usize()?;
+            let _ = r.get_slice(n)?;
+            Ok(())
+        }
+        Spec::Vint(_) => {
+            let _ = r.get_varint()?;
+            Ok(())
+        }
+        Spec::Variant => skip_variant(r),
+        _ => Err(Error::Value("schema: not a variable-width kind".into())),
+    }
+}
+
+fn field_present(f: &Field, pairs: &[(String, Value)], bits: u64, bit_index: usize) -> bool {
+    if f.optional {
+        (bits & (1u64 << bit_index)) != 0
+    } else {
+        let _ = pairs;
+        true
+    }
+}
+
+/// Encode one struct document. `depth` counts nesting; the caller bounds nested docs with a
+/// `payload_len` cell wrapper.
+pub(crate) fn encode_document(
+    fields: &[Field],
+    open: bool,
+    value: &Value,
+    w: &mut Writer,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "document: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    validate_struct(fields, open)?;
+    let Value::Map(pairs) = value else {
+        return Err(native_type_error("an object for a struct", value));
+    };
+    let mut seen = BTreeSet::new();
+    for (k, _) in pairs {
+        if !seen.insert(k.as_str()) {
+            return Err(Error::Value(format!("duplicate field {k:?}")));
+        }
+        if !fields.iter().any(|f| f.name == *k) && !open {
+            return Err(Error::Value(format!("unknown field {k:?}")));
+        }
+    }
+    for f in fields {
+        if !f.optional && !seen.contains(f.name.as_str()) {
+            return Err(Error::Value(format!("missing required field {:?}", f.name)));
+        }
+    }
+    let optional_count = fields.iter().filter(|f| f.optional).count();
+    let mut present_bits = 0u64;
+    let mut opt_bit = 0usize;
+    for f in fields {
+        if f.optional {
+            if pairs.iter().any(|(k, _)| k == &f.name) {
+                present_bits |= 1u64 << opt_bit;
+            }
+            opt_bit += 1;
+        }
+    }
+    let has_optional_present = present_bits != 0;
+    let has_variable = fields.iter().enumerate().any(|(i, f)| {
+        if !is_variable(&f.ty) {
+            return false;
+        }
+        if !f.optional {
+            return true;
+        }
+        let bit = fields[..i].iter().filter(|x| x.optional).count();
+        (present_bits & (1u64 << bit)) != 0
+    });
+    let mut open_pairs: Vec<(String, Value)> = Vec::new();
+    if open {
+        for (k, v) in pairs {
+            if !fields.iter().any(|f| f.name == *k) {
+                open_pairs.push((k.clone(), v.clone()));
+            }
+        }
+    }
+    let flexible = optional_count > 0
+        || fields.iter().any(|f| is_variable(&f.ty))
+        || open;
+    // Fixed required section first.
+    for f in fields {
+        if !f.optional && fixed_width(&f.ty).is_some() {
+            let v = pairs
+                .iter()
+                .find(|(k, _)| k == &f.name)
+                .map(|(_, v)| v)
+                .ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
+            encode_fixed_cell(&f.ty, v, w)?;
+        }
+    }
+    if !flexible {
+        return Ok(());
+    }
+    let open_present = open && !open_pairs.is_empty();
+    let flags = u8::from(has_optional_present)
+        | (u8::from(has_variable) << 1)
+        | (u8::from(open_present) << 2);
+    w.put_u8(flags);
+    if has_optional_present {
+        super::write_bits(w, present_bits, optional_count);
+    }
+    // Optional fixed fields, declaration order among optional fixed.
+    let mut opt_seen = 0usize;
+    for f in fields {
+        if !f.optional {
+            continue;
+        }
+        let bit = opt_seen;
+        opt_seen += 1;
+        if is_variable(&f.ty) || (present_bits & (1u64 << bit)) == 0 {
+            continue;
+        }
+        let v = pairs
+            .iter()
+            .find(|(k, _)| k == &f.name)
+            .map(|(_, v)| v)
+            .ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
+        encode_fixed_cell(&f.ty, v, w)?;
+    }
+    if open_present {
+        encode_variant(&Value::Map(open_pairs), w, depth + 1, vocab)?;
+    }
+    // Variable cells, declaration order.
+    let mut opt_bit = 0usize;
+    for f in fields {
+        let present = if f.optional {
+            let p = (present_bits & (1u64 << opt_bit)) != 0;
+            opt_bit += 1;
+            p
+        } else {
+            true
+        };
+        if !present || !is_variable(&f.ty) {
+            continue;
+        }
+        let v = pairs
+            .iter()
+            .find(|(k, _)| k == &f.name)
+            .map(|(_, v)| v)
+            .ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
+        encode_cell(&f.ty, v, w, depth + 1, vocab)?;
+    }
+    let _ = (field_present, has_optional_present as u8);
+    Ok(())
+}
+
+pub(crate) fn decode_document(
+    fields: &[Field],
+    open: bool,
+    r: &mut Reader<'_>,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<Value, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "document: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    validate_struct(fields, open)?;
+    let optional_count = fields.iter().filter(|f| f.optional).count();
+    let flexible =
+        optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
+    let mut values: Vec<Option<Value>> = vec![None; fields.len()];
+    // Fixed required fields decode from byte 0 in declaration order.
+    for (i, f) in fields.iter().enumerate() {
+        if !f.optional && fixed_width(&f.ty).is_some() {
+            values[i] = Some(decode_fixed_cell(&f.ty, r)?);
+        }
+    }
+    let mut open_pairs: Vec<(String, Value)> = Vec::new();
+    if flexible {
+        let flags = r.get_u8()?;
+        if flags & 0b1111_1000 != 0 {
+            return Err(Error::Value(format!(
+                "document: flags byte has reserved bits set ({flags:#04x})"
+            )));
+        }
+        let bit0 = flags & 0b0000_0001 != 0;
+        let bit1 = flags & 0b0000_0010 != 0;
+        let bit2 = flags & 0b0000_0100 != 0;
+        if bit2 && !open {
+            return Err(Error::Value(
+                "document: root variant segment present but the schema has no open half".into(),
+            ));
+        }
+        let present_bits = if bit0 {
+            if optional_count == 0 {
+                return Err(Error::Value(
+                    "document: flags bit 0 set but the schema has no optional fields".into(),
+                ));
+            }
+            let bits = super::read_bits(r, optional_count)?;
+            if optional_count < 64 && (bits >> optional_count) != 0 {
+                return Err(Error::Value(
+                    "document: presence bitmap has bits set above the optional field count".into(),
+                ));
+            }
+            bits
+        } else {
+            0
+        };
+        // Optional fixed fields.
+        let mut opt_bit = 0usize;
+        for (i, f) in fields.iter().enumerate() {
+            if f.optional {
+                let present = (present_bits & (1u64 << opt_bit)) != 0;
+                opt_bit += 1;
+                if present && fixed_width(&f.ty).is_some() {
+                    values[i] = Some(decode_fixed_cell(&f.ty, r)?);
+                }
+            }
+        }
+        if bit2 {
+            let v = decode_variant(r, depth + 1, vocab)?;
+            match v {
+                Value::Null => {}
+                Value::Map(pairs) => open_pairs = pairs,
+                _ => {
+                    return Err(Error::Value(
+                        "document: root variant segment must be a variant map or null".into(),
+                    ));
+                }
+            }
+        }
+        // Variable cells.
+        let mut expected_variable = false;
+        let mut opt_bit = 0usize;
+        for (i, f) in fields.iter().enumerate() {
+            let present = if f.optional {
+                let p = (present_bits & (1u64 << opt_bit)) != 0;
+                opt_bit += 1;
+                p
+            } else {
+                true
+            };
+            if is_variable(&f.ty) && present {
+                expected_variable = true;
+                values[i] = Some(decode_cell(&f.ty, r, depth + 1, vocab)?);
+            }
+        }
+        if bit1 != expected_variable {
+            return Err(Error::Value(
+                "document: flags bit 1 disagrees with the present variable fields".into(),
+            ));
+        }
+    }
+    let mut out = Vec::with_capacity(fields.len() + open_pairs.len());
+    let mut seen = BTreeSet::new();
+    for (i, f) in fields.iter().enumerate() {
+        if let Some(v) = values[i].take() {
+            if !seen.insert(f.name.clone()) {
+                return Err(Error::Value(format!("duplicate field {:?}", f.name)));
+            }
+            out.push((f.name.clone(), v));
+        }
+    }
+    for (k, v) in open_pairs {
+        if !seen.insert(k.clone()) {
+            return Err(Error::Value(format!("duplicate open field {k:?}")));
+        }
+        out.push((k, v));
+    }
+    Ok(Value::Map(out))
+}
+
+// ---------------------------------------------------------------------------------------------
+// JSON boundary conversion (schema-guided)
+// ---------------------------------------------------------------------------------------------
+
+pub(crate) fn json_to_native_spec(spec: &Spec, v: &JsonValue) -> Result<Value, Error> {
+    Ok(match spec {
+        Spec::Null => match v {
+            JsonValue::Null => Value::Null,
+            _ => return Err(Error::Value("expected null".into())),
+        },
+        Spec::Bool => match v {
+            JsonValue::Bool(b) => Value::Bool(*b),
+            _ => return Err(Error::Value("expected bool".into())),
+        },
+        Spec::U8 | Spec::U16 | Spec::U32 | Spec::U64 | Spec::Vint(_) | Spec::Vocab(_) => {
+            let u = v
+                .as_u64()
+                .ok_or_else(|| Error::Value("expected an unsigned integer".into()))?;
+            Value::Uint(u)
+        }
+        Spec::I8 | Spec::I16 | Spec::I32 | Spec::I64 | Spec::Quant(_) | Spec::Offset(_) => {
+            let i = v
+                .as_i64()
+                .ok_or_else(|| Error::Value("expected a signed integer".into()))?;
+            Value::Int(i)
+        }
+        Spec::F32 | Spec::F64 => {
+            let f = v
+                .as_f64()
+                .ok_or_else(|| Error::Value("expected a number".into()))?;
+            if !f.is_finite() {
+                return Err(Error::Value("non-finite float".into()));
+            }
+            Value::Float(f)
+        }
+        Spec::Str => match v {
+            JsonValue::String(s) => Value::Str(s.clone()),
+            _ => return Err(Error::Value("expected a string".into())),
+        },
+        Spec::Bytes | Spec::FixedBytes(_) | Spec::Uuid4 | Spec::Uuid7 => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| Error::Value("expected a base64 string for bytes".into()))?;
+            Value::Bytes(super::base64_decode(s)?)
+        }
+        Spec::Variant => json_to_variant_value(v)?,
+        Spec::List(inner) => match v {
+            JsonValue::Array(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(json_to_native_spec(inner, item)?);
+                }
+                Value::List(out)
+            }
+            _ => return Err(Error::Value("expected an array".into())),
+        },
+        Spec::Map(inner) => match v {
+            JsonValue::Object(map) => {
+                let mut pairs = Vec::with_capacity(map.len());
+                for (k, val) in map {
+                    pairs.push((k.clone(), json_to_native_spec(inner, val)?));
+                }
+                Value::Map(pairs)
+            }
+            _ => return Err(Error::Value("expected an object".into())),
+        },
+        Spec::Struct { fields, open } => match v {
+            JsonValue::Object(map) => {
+                let mut pairs = Vec::with_capacity(map.len());
+                for (k, val) in map {
+                    if let Some(f) = fields.iter().find(|f| f.name == *k) {
+                        pairs.push((k.clone(), json_to_native_spec(&f.ty, val)?));
+                    } else if *open {
+                        pairs.push((k.clone(), json_to_variant_value(val)?));
+                    } else {
+                        return Err(Error::Value(format!("unknown field {k:?}")));
+                    }
+                }
+                Value::Map(pairs)
+            }
+            _ => return Err(Error::Value("expected an object for a struct".into())),
+        },
+    })
+}
+
+pub(crate) fn native_to_json_spec(spec: &Spec, v: &Value) -> Result<JsonValue, Error> {
+    Ok(match spec {
+        Spec::Null => JsonValue::Null,
+        Spec::Bool => match v {
+            Value::Bool(b) => JsonValue::Bool(*b),
+            _ => return Err(native_type_error("bool", v)),
+        },
+        Spec::U8 | Spec::U16 | Spec::U32 | Spec::U64 | Spec::Vint(_) => match v {
+            Value::Uint(u) => JsonValue::Number(Number::from(*u)),
+            _ => return Err(native_type_error("unsigned integer", v)),
+        },
+        Spec::Vocab(width) => match v {
+            Value::Uint(u) => JsonValue::Number(Number::from(*u)),
+            Value::Bytes(b) if *width > 8 => {
+                JsonValue::String(super::base64_encode(b))
+            }
+            _ => return Err(native_type_error("vocab id", v)),
+        },
+        Spec::I8 | Spec::I16 | Spec::I32 | Spec::I64 | Spec::Quant(_) | Spec::Offset(_) => {
+            match v {
+                Value::Int(i) => JsonValue::Number(Number::from(*i)),
+                _ => return Err(native_type_error("signed integer", v)),
+            }
+        }
+        Spec::F32 | Spec::F64 => match v {
+            Value::Float(f) => Number::from_f64(*f)
+                .map(JsonValue::Number)
+                .ok_or_else(|| Error::Value("non-finite float".into()))?,
+            _ => return Err(native_type_error("number", v)),
+        },
+        Spec::Str => match v {
+            Value::Str(s) => JsonValue::String(s.clone()),
+            _ => return Err(native_type_error("string", v)),
+        },
+        Spec::Bytes | Spec::FixedBytes(_) | Spec::Uuid4 | Spec::Uuid7 => match v {
+            Value::Bytes(b) => JsonValue::String(super::base64_encode(b)),
+            _ => return Err(native_type_error("bytes", v)),
+        },
+        Spec::Variant => variant_value_to_json(v)?,
+        Spec::List(inner) => match v {
+            Value::List(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(native_to_json_spec(inner, item)?);
+                }
+                JsonValue::Array(out)
+            }
+            _ => return Err(native_type_error("array", v)),
+        },
+        Spec::Map(inner) => match v {
+            Value::Map(pairs) => {
+                let mut map = Map::new();
+                for (k, val) in pairs {
+                    map.insert(k.clone(), native_to_json_spec(inner, val)?);
+                }
+                JsonValue::Object(map)
+            }
+            _ => return Err(native_type_error("object", v)),
+        },
+        Spec::Struct { fields, open } => match v {
+            Value::Map(pairs) => {
+                let mut map = Map::new();
+                for (k, val) in pairs {
+                    if let Some(f) = fields.iter().find(|f| f.name == *k) {
+                        map.insert(k.clone(), native_to_json_spec(&f.ty, val)?);
+                    } else if *open {
+                        map.insert(k.clone(), variant_value_to_json(val)?);
+                    } else {
+                        return Err(Error::Value(format!("unknown field {k:?}")));
+                    }
+                }
+                JsonValue::Object(map)
+            }
+            _ => return Err(native_type_error("object", v)),
+        },
+    })
+}
+
+fn native_kind(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Int(_) => "signed integer",
+        Value::Uint(_) => "unsigned integer",
+        Value::Float(_) => "number",
+        Value::Str(_) => "string",
+        Value::Bytes(_) => "bytes",
+        Value::List(_) => "array",
+        Value::Map(_) => "object",
+    }
+}
+
+fn native_type_error(expected: &str, v: &Value) -> Error {
+    Error::Value(format!(
+        "expected {expected}, got {}",
+        native_kind(v)
+    ))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Native value API and JSON interchange APIs
+// ---------------------------------------------------------------------------------------------
+
+/// Encode one value against a caller-supplied schema using acc's native [`crate::Value`], with no
+/// schema bytes in the output. `vocab` is the read-only map-key scope for map keys and variants.
+pub fn encode_value_with_spec(
+    spec: &Spec,
+    value: &Value,
+    vocab: Option<&Vocab>,
+) -> Result<Vec<u8>, Error> {
+    validate_spec(spec)?;
+    let mut w = Writer::new();
+    match spec {
+        Spec::Struct { fields, open } => encode_document(fields, *open, value, &mut w, 1, vocab)?,
+        Spec::Variant => encode_variant(value, &mut w, 1, vocab)?,
+        _ => encode_cell(spec, value, &mut w, 1, vocab)?,
+    }
+    Ok(w.into_vec())
+}
+
+/// Decode one value against a caller-supplied schema into acc's native [`crate::Value`].
+pub fn decode_value_with_spec(
+    spec: &Spec,
+    bytes: &[u8],
+    vocab: Option<&Vocab>,
+) -> Result<Value, Error> {
+    validate_spec(spec)?;
+    let mut r = Reader::new(bytes);
+    let value = match spec {
+        Spec::Struct { fields, open } => decode_document(fields, *open, &mut r, 1, vocab)?,
+        Spec::Variant => decode_variant(&mut r, 1, vocab)?,
+        _ => decode_cell(spec, &mut r, 1, vocab)?,
+    };
+    r.finish()?;
+    Ok(value)
+}
+
+/// Encode one value from its JSON interchange form against a caller-supplied schema.
+pub fn encode_with_spec(
+    spec: &Spec,
+    value: &JsonValue,
+    vocab: Option<&Vocab>,
+) -> Result<Vec<u8>, Error> {
+    let native = json_to_native_spec(spec, value)?;
+    encode_value_with_spec(spec, &native, vocab)
+}
+
+/// Decode one value against a caller-supplied schema into its JSON interchange form.
+pub fn decode_with_spec(
+    spec: &Spec,
+    bytes: &[u8],
+    vocab: Option<&Vocab>,
+) -> Result<JsonValue, Error> {
+    let native = decode_value_with_spec(spec, bytes, vocab)?;
+    native_to_json_spec(spec, &native)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Typed collection (TypedRecords is the array case over a struct schema)
+// ---------------------------------------------------------------------------------------------
+
+/// A record batch whose schema travels in its header: a typed `array` collection over a
+/// `struct` schema. Each row is a JSON object keyed by the top-level struct's field names.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypedRecords {
     pub schema: Spec,
-    pub rows: Vec<Value>,
+    pub rows: Vec<JsonValue>,
 }
 
-fn top_fields(schema: &Spec) -> Result<&[Field], Error> {
+fn top_fields(schema: &Spec) -> Result<(&[Field], bool), Error> {
     match schema {
-        Spec::Struct(fields) => Ok(fields),
+        Spec::Struct { fields, open } => Ok((fields.as_slice(), *open)),
         _ => Err(Error::Value(
             "typed records: the top-level schema must be a struct".into(),
         )),
     }
 }
 
-impl Encode for TypedRecords {
-    fn encode(&self, w: &mut Writer) -> Result<(), Error> {
-        let fields = top_fields(&self.schema)?;
-        self.schema.encode(w)?;
-        w.put_usize(self.rows.len());
-        let mut vocab: Option<&mut Vocab> = None;
+impl TypedRecords {
+    fn encode_rows(
+        &self,
+        w: &mut Writer,
+        schema_writer: impl FnOnce(&mut Writer) -> Result<(), Error>,
+        vocab: Option<&Vocab>,
+    ) -> Result<(), Error> {
+        let (fields, open) = top_fields(&self.schema)?;
+        schema_writer(w)?;
+        w.put_u8(CONTAINER_ARRAY);
+        let mut elements = Writer::new();
         for row in &self.rows {
-            encode_struct(fields, row, w, 1, &mut vocab)?;
+            let native = json_to_native_spec(&self.schema, row)?;
+            encode_cell(
+                &Spec::Struct {
+                    fields: fields.to_vec(),
+                    open,
+                },
+                &native,
+                &mut elements,
+                1,
+                vocab,
+            )?;
         }
+        w.put_usize(elements.as_slice().len());
+        w.put_raw(elements.as_slice());
         Ok(())
     }
-}
 
-impl TypedRecords {
-    /// Encode with the map keys of `dynamic` cells interned under the vocabulary scope `id`
-    /// (ADR-0003). The struct's field names stay in the schema header; only dynamic maps use
-    /// ids. The consumer declares the scope here.
+    fn decode_rows(
+        &self,
+        r: &mut Reader<'_>,
+        schema: Spec,
+        vocab: Option<&Vocab>,
+    ) -> Result<TypedRecords, Error> {
+        let (fields, open) = top_fields(&schema)?;
+        let container = r.get_u8()?;
+        if container != CONTAINER_ARRAY {
+            return Err(Error::Value(format!(
+                "typed records: expected the array container kind byte {CONTAINER_ARRAY:#04x}, got {container:#04x}"
+            )));
+        }
+        let len = r.get_usize()?;
+        let payload = r.get_slice(len)?;
+        let mut pr = Reader::new(payload);
+        let row_spec = Spec::Struct {
+            fields: fields.to_vec(),
+            open,
+        };
+        let mut rows = Vec::new();
+        while pr.remaining() > 0 {
+            let value = decode_cell(&row_spec, &mut pr, 1, vocab)?;
+            rows.push(native_to_json_spec(&row_spec, &value)?);
+        }
+        pr.finish()?;
+        Ok(TypedRecords { schema, rows })
+    }
+
+    /// Encode with map keys resolved read-only under vocabulary scope `id` (ADR-0003/0012).
     pub fn encode_with_vocab(
         &self,
         w: &mut Writer,
-        vocabs: &mut Vocabs,
+        vocabs: &Vocabs,
         id: VocabId,
     ) -> Result<(), Error> {
-        let fields = top_fields(&self.schema)?;
-        self.schema.encode(w)?;
-        w.put_usize(self.rows.len());
         let vocab = vocabs
-            .get_mut(id)
+            .get(id)
             .ok_or_else(|| crate::vocab::scope_error(id))?;
-        let mut vocab: Option<&mut Vocab> = Some(vocab);
-        for row in &self.rows {
-            encode_struct(fields, row, w, 1, &mut vocab)?;
-        }
-        Ok(())
+        self.encode_rows(w, |w| self.schema.encode(w), Some(vocab))
     }
 
     /// Decode a batch encoded by [`TypedRecords::encode_with_vocab`] under scope `id`.
@@ -586,817 +1821,59 @@ impl TypedRecords {
         id: VocabId,
     ) -> Result<Self, Error> {
         let schema = Spec::decode(r)?;
-        let fields = top_fields(&schema)?;
-        let n = r.get_usize()?;
         let vocab = vocabs
             .get(id)
             .ok_or_else(|| crate::vocab::scope_error(id))?;
-        let cap = n.min(r.remaining());
-        let mut rows = Vec::with_capacity(cap);
-        for _ in 0..n {
-            rows.push(decode_struct(fields, r, 1, Some(vocab))?);
-        }
-        Ok(TypedRecords { schema, rows })
+        let empty = TypedRecords {
+            schema: schema.clone(),
+            rows: Vec::new(),
+        };
+        empty.decode_rows(r, schema, Some(vocab))
     }
 
-    /// Encode a batch whose schema's nested compound nodes may become references (schema kind
-    /// 10) to entries of the schema vocabulary in scope `id` (ADR-0007). The root schema stays
-    /// inline; dynamic cells use inline generic values here (combine with map-key vocabulary on
-    /// the plain path if needed).
+    /// Encode with nested compound schema nodes referenced through the schema vocabulary.
     pub fn encode_with_schema_vocab(
         &self,
         w: &mut Writer,
         schemas: &SchemaVocabs,
         id: VocabId,
     ) -> Result<(), Error> {
-        let fields = top_fields(&self.schema)?;
-        self.schema.encode_with_schema_vocab(w, schemas, id)?;
-        w.put_usize(self.rows.len());
-        let mut vocab: Option<&mut Vocab> = None;
-        for row in &self.rows {
-            encode_struct(fields, row, w, 1, &mut vocab)?;
-        }
-        Ok(())
+        let _ = top_fields(&self.schema)?;
+        self.encode_rows(
+            w,
+            |w| self.schema.encode_with_schema_vocab(w, schemas, id),
+            None,
+        )
     }
 
-    /// Decode a batch encoded by [`TypedRecords::encode_with_schema_vocab`] under scope `id`.
+    /// Decode a batch encoded by [`TypedRecords::encode_with_schema_vocab`].
     pub fn decode_with_schema_vocab(
         r: &mut Reader<'_>,
         schemas: &SchemaVocabs,
         id: VocabId,
     ) -> Result<Self, Error> {
         let schema = Spec::decode_with_schema_vocab(r, schemas, id)?;
-        let fields = top_fields(&schema)?;
-        let n = r.get_usize()?;
-        let cap = n.min(r.remaining());
-        let mut rows = Vec::with_capacity(cap);
-        for _ in 0..n {
-            rows.push(decode_struct(fields, r, 1, None)?);
-        }
-        Ok(TypedRecords { schema, rows })
+        let empty = TypedRecords {
+            schema: schema.clone(),
+            rows: Vec::new(),
+        };
+        empty.decode_rows(r, schema, None)
     }
 }
 
-/// Encode one value against a caller-supplied schema, with no schema bytes in the output. This is
-/// the out-of-band row path (okm stores the schema in its metadata face and writes rows per entry).
-/// `vocab` is the map-key vocabulary scope for `Dynamic` cells; its names must match on decode.
-pub fn encode_with_spec(
-    spec: &Spec,
-    value: &Value,
-    vocab: Option<&mut Vocab>,
-) -> Result<Vec<u8>, Error> {
-    let mut w = Writer::new();
-    let mut scope = vocab;
-    encode_spec(spec, value, &mut w, 1, &mut scope)?;
-    Ok(w.into_vec())
-}
-
-/// Decode one value against a caller-supplied schema (the inverse of [`encode_with_spec`]).
-pub fn decode_with_spec(
-    spec: &Spec,
-    bytes: &[u8],
-    vocab: Option<&Vocab>,
-) -> Result<Value, Error> {
-    let mut r = Reader::new(bytes);
-    let value = decode_spec(spec, &mut r, 1, vocab)?;
-    r.finish()?;
-    Ok(value)
+impl Encode for TypedRecords {
+    fn encode(&self, w: &mut Writer) -> Result<(), Error> {
+        self.encode_rows(w, |w| self.schema.encode(w), None)
+    }
 }
 
 impl Decode for TypedRecords {
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         let schema = Spec::decode(r)?;
-        let fields = top_fields(&schema)?;
-        let n = r.get_usize()?;
-        let cap = n.min(r.remaining());
-        let mut rows = Vec::with_capacity(cap);
-        for _ in 0..n {
-            rows.push(decode_struct(fields, r, 1, None)?);
-        }
-        Ok(TypedRecords { schema, rows })
+        let empty = TypedRecords {
+            schema: schema.clone(),
+            rows: Vec::new(),
+        };
+        empty.decode_rows(r, schema, None)
     }
-}
-
-fn value_kind(v: &Value) -> &'static str {
-    match v {
-        Value::Null => "null",
-        Value::Bool(_) => "bool",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    }
-}
-
-fn type_error(expected: &str, v: &Value) -> Error {
-    Error::Value(format!(
-        "typed records: expected {expected}, got {}",
-        value_kind(v)
-    ))
-}
-
-fn encode_struct(
-    fields: &[Field],
-    value: &Value,
-    w: &mut Writer,
-    depth: usize,
-    vocab: &mut Option<&mut Vocab>,
-) -> Result<(), Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "typed records: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    let obj = match value {
-        Value::Object(obj) => obj,
-        other => return Err(type_error("an object for a struct", other)),
-    };
-    for k in obj.keys() {
-        if !fields.iter().any(|f| &f.name == k) {
-            return Err(Error::Value(format!("typed records: unknown field {k:?}")));
-        }
-    }
-    let optionals = fields.iter().filter(|f| f.optional).count();
-    if optionals > 0 {
-        let mut bits = 0u64;
-        let mut bit = 0usize;
-        for f in fields {
-            if f.optional {
-                if obj.contains_key(&f.name) {
-                    bits |= 1u64 << bit;
-                }
-                bit += 1;
-            }
-        }
-        write_bits(w, bits, optionals);
-    }
-    for f in fields {
-        match obj.get(&f.name) {
-            Some(v) => encode_spec(&f.ty, v, w, depth + 1, vocab)?,
-            None if f.optional => {}
-            None => {
-                return Err(Error::Value(format!(
-                    "typed records: missing required field {:?}",
-                    f.name
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn encode_spec(
-    spec: &Spec,
-    value: &Value,
-    w: &mut Writer,
-    depth: usize,
-    vocab: &mut Option<&mut Vocab>,
-) -> Result<(), Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "typed records: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    match spec {
-        Spec::Null => {
-            if value.is_null() {
-                Ok(())
-            } else {
-                Err(type_error("null", value))
-            }
-        }
-        Spec::Bool => match value {
-            Value::Bool(b) => {
-                w.put_u8(u8::from(*b));
-                Ok(())
-            }
-            other => Err(type_error("bool", other)),
-        },
-        Spec::Int => match value.as_i64() {
-            Some(i) => {
-                w.put_zigzag(i);
-                Ok(())
-            }
-            None => Err(type_error("a signed integer", value)),
-        },
-        Spec::Uint => match value.as_u64() {
-            Some(u) => {
-                w.put_varint(u);
-                Ok(())
-            }
-            None => Err(type_error("an unsigned integer", value)),
-        },
-        Spec::Float => match value.as_f64() {
-            Some(f) => {
-                w.put_f64(f);
-                Ok(())
-            }
-            None => Err(type_error("a number", value)),
-        },
-        Spec::Str => match value.as_str() {
-            Some(s) => {
-                w.put_str(s);
-                Ok(())
-            }
-            None => Err(type_error("a string", value)),
-        },
-        Spec::Bytes(width) => {
-            let Some(text) = value.as_str() else {
-                return Err(type_error("a base64 string for bytes", value));
-            };
-            let bytes = super::base64_decode(text)?;
-            match width {
-                Some(n) if bytes.len() != *n => Err(Error::Value(format!(
-                    "typed records: bytes field needs {n} byte(s), got {}",
-                    bytes.len()
-                ))),
-                Some(_) => {
-                    w.put_raw(&bytes);
-                    Ok(())
-                }
-                None => {
-                    w.put_usize(bytes.len());
-                    w.put_raw(&bytes);
-                    Ok(())
-                }
-            }
-        }
-        Spec::Dynamic => match vocab.as_deref_mut() {
-            Some(v) => encode_value_vocab(value, v, w),
-            None => encode_value(value, w),
-        },
-        Spec::List(inner) => match value {
-            Value::Array(items) => {
-                w.put_usize(items.len());
-                for item in items {
-                    encode_spec(inner, item, w, depth + 1, vocab)?;
-                }
-                Ok(())
-            }
-            other => Err(type_error("an array", other)),
-        },
-        Spec::Map(inner) => match value {
-            Value::Object(map) => {
-                w.put_usize(map.len());
-                for (k, v) in map {
-                    w.put_str(k);
-                    encode_spec(inner, v, w, depth + 1, vocab)?;
-                }
-                Ok(())
-            }
-            other => Err(type_error("an object", other)),
-        },
-        Spec::Struct(fields) => encode_struct(fields, value, w, depth, vocab),
-    }
-}
-
-fn decode_struct(
-    fields: &[Field],
-    r: &mut Reader<'_>,
-    depth: usize,
-    vocab: Option<&Vocab>,
-) -> Result<Value, Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "typed records: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    let optionals = fields.iter().filter(|f| f.optional).count();
-    let bits = if optionals > 0 {
-        read_bits(r, optionals)?
-    } else {
-        0
-    };
-    let mut obj = Map::new();
-    let mut bit = 0usize;
-    for f in fields {
-        if f.optional {
-            if (bits & (1u64 << bit)) != 0 {
-                let v = decode_spec(&f.ty, r, depth + 1, vocab)?;
-                obj.insert(f.name.clone(), v);
-            }
-            bit += 1;
-        } else {
-            let v = decode_spec(&f.ty, r, depth + 1, vocab)?;
-            obj.insert(f.name.clone(), v);
-        }
-    }
-    Ok(Value::Object(obj))
-}
-
-fn decode_spec(
-    spec: &Spec,
-    r: &mut Reader<'_>,
-    depth: usize,
-    vocab: Option<&Vocab>,
-) -> Result<Value, Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "typed records: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    match spec {
-        Spec::Null => Ok(Value::Null),
-        Spec::Bool => match r.get_u8()? {
-            0 => Ok(Value::Bool(false)),
-            1 => Ok(Value::Bool(true)),
-            b => Err(Error::Value(format!(
-                "typed records: invalid bool byte {b:#04x}"
-            ))),
-        },
-        Spec::Int => Ok(Value::Number(Number::from(r.get_zigzag()?))),
-        Spec::Uint => Ok(Value::Number(Number::from(r.get_varint()?))),
-        Spec::Float => {
-            let f = r.get_f64()?;
-            Number::from_f64(f)
-                .map(Value::Number)
-                .ok_or_else(|| Error::Value("typed records: non-finite float".into()))
-        }
-        Spec::Str => Ok(Value::String(r.get_str()?)),
-        Spec::Bytes(width) => {
-            let raw = match width {
-                Some(n) => r.get_slice(*n)?,
-                None => {
-                    let n = r.get_usize()?;
-                    r.get_slice(n)?
-                }
-            };
-            Ok(Value::String(super::base64_encode(raw)))
-        }
-        Spec::Dynamic => match vocab {
-            Some(v) => decode_value_vocab(r, v),
-            None => decode_value(r),
-        },
-        Spec::List(inner) => {
-            let len = r.get_usize()?;
-            let cap = len.min(r.remaining());
-            let mut items = Vec::with_capacity(cap);
-            for _ in 0..len {
-                items.push(decode_spec(inner, r, depth + 1, vocab)?);
-            }
-            Ok(Value::Array(items))
-        }
-        Spec::Map(inner) => {
-            let len = r.get_usize()?;
-            let mut map = Map::new();
-            for _ in 0..len {
-                let k = r.get_str()?;
-                let v = decode_spec(inner, r, depth + 1, vocab)?;
-                map.insert(k, v);
-            }
-            Ok(Value::Object(map))
-        }
-        Spec::Struct(fields) => decode_struct(fields, r, depth, vocab),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Native value codec: no serde_json, no base64. Same wire as the JSON forms.
-// ---------------------------------------------------------------------------
-
-fn native_kind(v: &crate::value::Value) -> &'static str {
-    match v {
-        crate::value::Value::Null => "null",
-        crate::value::Value::Bool(_) => "bool",
-        crate::value::Value::Int(_) => "signed integer",
-        crate::value::Value::Uint(_) => "unsigned integer",
-        crate::value::Value::Float(_) => "number",
-        crate::value::Value::Str(_) => "string",
-        crate::value::Value::Bytes(_) => "bytes",
-        crate::value::Value::List(_) => "array",
-        crate::value::Value::Map(_) => "object",
-    }
-}
-
-fn native_type_error(expected: &str, v: &crate::value::Value) -> Error {
-    Error::Value(format!(
-        "native value: expected {expected}, got {}",
-        native_kind(v)
-    ))
-}
-
-fn encode_native_any(
-    v: &crate::value::Value,
-    w: &mut Writer,
-    depth: usize,
-    mut vocab: Option<&mut Vocab>,
-) -> Result<(), Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "native value: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    match v {
-        crate::value::Value::Null => w.put_u8(super::TAG_NULL),
-        crate::value::Value::Bool(b) => w.put_u8(if *b { super::TAG_TRUE } else { super::TAG_FALSE }),
-        crate::value::Value::Int(i) => {
-            w.put_u8(super::TAG_INT);
-            w.put_zigzag(*i);
-        }
-        crate::value::Value::Uint(u) => {
-            w.put_u8(super::TAG_UINT);
-            w.put_varint(*u);
-        }
-        crate::value::Value::Float(f) => {
-            if !f.is_finite() {
-                return Err(Error::Value("native value: non-finite float".into()));
-            }
-            w.put_u8(super::TAG_FLOAT);
-            w.put_f64(*f);
-        }
-        crate::value::Value::Str(s) => {
-            w.put_u8(super::TAG_STR);
-            w.put_str(s);
-        }
-        crate::value::Value::Bytes(b) => {
-            w.put_u8(super::TAG_BYTES);
-            w.put_usize(b.len());
-            w.put_raw(b);
-        }
-        crate::value::Value::List(items) => {
-            w.put_u8(super::TAG_ARRAY);
-            w.put_usize(items.len());
-            for item in items {
-                encode_native_any(item, w, depth + 1, vocab.as_deref_mut())?;
-            }
-        }
-        crate::value::Value::Map(pairs) => {
-            if vocab.is_some() {
-                w.put_u8(super::TAG_MAP_VOCAB);
-                w.put_usize(pairs.len());
-                for (k, val) in pairs {
-                    let Some(v) = vocab.as_deref_mut() else {
-                        return Err(Error::Value("native value: vocabulary scope disappeared".into()));
-                    };
-                    let id = v.intern(k);
-                    w.put_varint(id);
-                    encode_native_any(val, w, depth + 1, Some(v))?;
-                }
-            } else {
-                w.put_u8(super::TAG_MAP);
-                w.put_usize(pairs.len());
-                for (k, val) in pairs {
-                    w.put_str(k);
-                    encode_native_any(val, w, depth + 1, None)?;
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn decode_native_any(
-    r: &mut Reader<'_>,
-    depth: usize,
-    vocab: Option<&Vocab>,
-) -> Result<crate::value::Value, Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "native value: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    let tag = r.get_u8()?;
-    Ok(match tag {
-        super::TAG_NULL => crate::value::Value::Null,
-        super::TAG_FALSE => crate::value::Value::Bool(false),
-        super::TAG_TRUE => crate::value::Value::Bool(true),
-        super::TAG_INT => crate::value::Value::Int(r.get_zigzag()?),
-        super::TAG_UINT => crate::value::Value::Uint(r.get_varint()?),
-        super::TAG_FLOAT => {
-            let f = r.get_f64()?;
-            if !f.is_finite() {
-                return Err(Error::Value("native value: non-finite float".into()));
-            }
-            crate::value::Value::Float(f)
-        }
-        super::TAG_STR => crate::value::Value::Str(r.get_str()?),
-        super::TAG_BYTES => {
-            let len = r.get_usize()?;
-            crate::value::Value::Bytes(r.get_slice(len)?.to_vec())
-        }
-        super::TAG_ARRAY => {
-            let len = r.get_usize()?;
-            let mut items = Vec::with_capacity(len.min(r.remaining()));
-            for _ in 0..len {
-                items.push(decode_native_any(r, depth + 1, vocab)?);
-            }
-            crate::value::Value::List(items)
-        }
-        super::TAG_MAP => {
-            let len = r.get_usize()?;
-            let mut pairs = Vec::with_capacity(len.min(r.remaining()));
-            let mut seen = BTreeSet::new();
-            for _ in 0..len {
-                let name = r.get_str()?;
-                if !seen.insert(name.clone()) {
-                    return Err(Error::Value(format!("native value: duplicate map key {name:?}")));
-                }
-                let val = decode_native_any(r, depth + 1, vocab)?;
-                pairs.push((name, val));
-            }
-            crate::value::Value::Map(pairs)
-        }
-        super::TAG_MAP_VOCAB => {
-            let v = vocab.ok_or_else(|| {
-                Error::Value("native value: map keys are vocabulary ids; decode with a scope".into())
-            })?;
-            let len = r.get_usize()?;
-            let mut pairs = Vec::with_capacity(len.min(r.remaining()));
-            let mut seen = BTreeSet::new();
-            for _ in 0..len {
-                let id = r.get_varint()?;
-                let name = v.name(id).ok_or_else(|| {
-                    Error::Value(format!("vocabulary {}: unknown key id {id}", v.id()))
-                })?;
-                if !seen.insert(name.to_string()) {
-                    return Err(Error::Value(format!(
-                        "vocabulary {}: duplicate key id {id}",
-                        v.id()
-                    )));
-                }
-                let val = decode_native_any(r, depth + 1, vocab)?;
-                pairs.push((name.to_string(), val));
-            }
-            crate::value::Value::Map(pairs)
-        }
-        super::TAG_SCHEMA => {
-            return Err(Error::Value("schema is a first-class acc value; decode it with Spec".into()));
-        }
-        other => return Err(Error::Tag(other, "value")),
-    })
-}
-
-fn encode_native_struct(
-    fields: &[Field],
-    value: &crate::value::Value,
-    w: &mut Writer,
-    depth: usize,
-    vocab: &mut Option<&mut Vocab>,
-) -> Result<(), Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "native value: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    let crate::value::Value::Map(pairs) = value else {
-        return Err(native_type_error("an object for a struct", value));
-    };
-    let mut seen = BTreeSet::new();
-    for (k, _) in pairs {
-        if !fields.iter().any(|f| &f.name == k) {
-            return Err(Error::Value(format!("native value: unknown field {k:?}")));
-        }
-        if !seen.insert(k.as_str()) {
-            return Err(Error::Value(format!("native value: duplicate field {k:?}")));
-        }
-    }
-    let optionals = fields.iter().filter(|f| f.optional).count();
-    if optionals > 0 {
-        let mut bits = 0u64;
-        let mut bit = 0usize;
-        for f in fields {
-            if f.optional {
-                if pairs.iter().any(|(k, _)| k == &f.name) {
-                    bits |= 1u64 << bit;
-                }
-                bit += 1;
-            }
-        }
-        write_bits(w, bits, optionals);
-    }
-    for f in fields {
-        match pairs.iter().find(|(k, _)| k == &f.name).map(|(_, v)| v) {
-            Some(v) => encode_native_spec(&f.ty, v, w, depth + 1, vocab)?,
-            None if f.optional => {}
-            None => {
-                return Err(Error::Value(format!(
-                    "native value: missing required field {:?}",
-                    f.name
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn encode_native_spec(
-    spec: &Spec,
-    value: &crate::value::Value,
-    w: &mut Writer,
-    depth: usize,
-    vocab: &mut Option<&mut Vocab>,
-) -> Result<(), Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "native value: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    match spec {
-        Spec::Null => match value {
-            crate::value::Value::Null => Ok(()),
-            other => Err(native_type_error("null", other)),
-        },
-        Spec::Bool => match value {
-            crate::value::Value::Bool(b) => {
-                w.put_u8(u8::from(*b));
-                Ok(())
-            }
-            other => Err(native_type_error("bool", other)),
-        },
-        Spec::Int => match value {
-            crate::value::Value::Int(i) => {
-                w.put_zigzag(*i);
-                Ok(())
-            }
-            other => Err(native_type_error("a signed integer", other)),
-        },
-        Spec::Uint => match value {
-            crate::value::Value::Uint(u) => {
-                w.put_varint(*u);
-                Ok(())
-            }
-            other => Err(native_type_error("an unsigned integer", other)),
-        },
-        Spec::Float => match value {
-            crate::value::Value::Float(f) if f.is_finite() => {
-                w.put_f64(*f);
-                Ok(())
-            }
-            crate::value::Value::Float(_) => Err(Error::Value("native value: non-finite float".into())),
-            other => Err(native_type_error("a number", other)),
-        },
-        Spec::Str => match value {
-            crate::value::Value::Str(s) => {
-                w.put_str(s);
-                Ok(())
-            }
-            other => Err(native_type_error("a string", other)),
-        },
-        Spec::Bytes(width) => match value {
-            crate::value::Value::Bytes(bytes) => match width {
-                Some(n) if bytes.len() != *n => Err(Error::Value(format!(
-                    "native value: bytes field needs {n} byte(s), got {}",
-                    bytes.len()
-                ))),
-                Some(_) => {
-                    w.put_raw(bytes);
-                    Ok(())
-                }
-                None => {
-                    w.put_usize(bytes.len());
-                    w.put_raw(bytes);
-                    Ok(())
-                }
-            },
-            other => Err(native_type_error("bytes", other)),
-        },
-        Spec::Dynamic => encode_native_any(value, w, depth, vocab.as_deref_mut()),
-        Spec::List(inner) => match value {
-            crate::value::Value::List(items) => {
-                w.put_usize(items.len());
-                for item in items {
-                    encode_native_spec(inner, item, w, depth + 1, vocab)?;
-                }
-                Ok(())
-            }
-            other => Err(native_type_error("an array", other)),
-        },
-        Spec::Map(inner) => match value {
-            crate::value::Value::Map(pairs) => {
-                w.put_usize(pairs.len());
-                for (k, v) in pairs {
-                    w.put_str(k);
-                    encode_native_spec(inner, v, w, depth + 1, vocab)?;
-                }
-                Ok(())
-            }
-            other => Err(native_type_error("an object", other)),
-        },
-        Spec::Struct(fields) => encode_native_struct(fields, value, w, depth, vocab),
-    }
-}
-
-fn decode_native_struct(
-    fields: &[Field],
-    r: &mut Reader<'_>,
-    depth: usize,
-    vocab: Option<&Vocab>,
-) -> Result<crate::value::Value, Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "native value: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    let optionals = fields.iter().filter(|f| f.optional).count();
-    let bits = if optionals > 0 {
-        read_bits(r, optionals)?
-    } else {
-        0
-    };
-    let mut pairs = Vec::with_capacity(fields.len());
-    let mut bit = 0usize;
-    for f in fields {
-        if f.optional {
-            if (bits & (1u64 << bit)) != 0 {
-                let v = decode_native_spec(&f.ty, r, depth + 1, vocab)?;
-                pairs.push((f.name.clone(), v));
-            }
-            bit += 1;
-        } else {
-            let v = decode_native_spec(&f.ty, r, depth + 1, vocab)?;
-            pairs.push((f.name.clone(), v));
-        }
-    }
-    Ok(crate::value::Value::Map(pairs))
-}
-
-fn decode_native_spec(
-    spec: &Spec,
-    r: &mut Reader<'_>,
-    depth: usize,
-    vocab: Option<&Vocab>,
-) -> Result<crate::value::Value, Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "native value: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    Ok(match spec {
-        Spec::Null => crate::value::Value::Null,
-        Spec::Bool => match r.get_u8()? {
-            0 => crate::value::Value::Bool(false),
-            1 => crate::value::Value::Bool(true),
-            b => return Err(Error::Value(format!("native value: invalid bool byte {b:#04x}"))),
-        },
-        Spec::Int => crate::value::Value::Int(r.get_zigzag()?),
-        Spec::Uint => crate::value::Value::Uint(r.get_varint()?),
-        Spec::Float => {
-            let f = r.get_f64()?;
-            if !f.is_finite() {
-                return Err(Error::Value("native value: non-finite float".into()));
-            }
-            crate::value::Value::Float(f)
-        }
-        Spec::Str => crate::value::Value::Str(r.get_str()?),
-        Spec::Bytes(width) => {
-            let raw = match width {
-                Some(n) => r.get_slice(*n)?,
-                None => {
-                    let n = r.get_usize()?;
-                    r.get_slice(n)?
-                }
-            };
-            crate::value::Value::Bytes(raw.to_vec())
-        }
-        Spec::Dynamic => decode_native_any(r, depth, vocab)?,
-        Spec::List(inner) => {
-            let len = r.get_usize()?;
-            let mut items = Vec::with_capacity(len.min(r.remaining()));
-            for _ in 0..len {
-                items.push(decode_native_spec(inner, r, depth + 1, vocab)?);
-            }
-            crate::value::Value::List(items)
-        }
-        Spec::Map(inner) => {
-            let len = r.get_usize()?;
-            let mut pairs = Vec::with_capacity(len.min(r.remaining()));
-            let mut seen = BTreeSet::new();
-            for _ in 0..len {
-                let k = r.get_str()?;
-                if !seen.insert(k.clone()) {
-                    return Err(Error::Value(format!("native value: duplicate map key {k:?}")));
-                }
-                let v = decode_native_spec(inner, r, depth + 1, vocab)?;
-                pairs.push((k, v));
-            }
-            crate::value::Value::Map(pairs)
-        }
-        Spec::Struct(fields) => decode_native_struct(fields, r, depth, vocab)?,
-    })
-}
-
-/// Encode one value against a caller-supplied schema using acc's native [`crate::Value`], with no
-/// schema bytes in the output. This is the normal binary path; JSON/base64 is only the interchange
-/// boundary. `vocab` is the map-key scope for `Dynamic` cells.
-pub fn encode_value_with_spec(
-    spec: &Spec,
-    value: &crate::value::Value,
-    vocab: Option<&mut Vocab>,
-) -> Result<Vec<u8>, Error> {
-    let mut w = Writer::new();
-    let mut scope = vocab;
-    encode_native_spec(spec, value, &mut w, 1, &mut scope)?;
-    Ok(w.into_vec())
-}
-
-/// Decode one value against a caller-supplied schema into acc's native [`crate::Value`].
-pub fn decode_value_with_spec(
-    spec: &Spec,
-    bytes: &[u8],
-    vocab: Option<&Vocab>,
-) -> Result<crate::value::Value, Error> {
-    let mut r = Reader::new(bytes);
-    let value = decode_native_spec(spec, &mut r, 1, vocab)?;
-    r.finish()?;
-    Ok(value)
 }

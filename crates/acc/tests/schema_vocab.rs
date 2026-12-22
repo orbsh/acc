@@ -1,4 +1,4 @@
-//! Schema references through a caller-owned schema vocabulary (ADR-0007).
+//! Schema references through a caller-owned schema vocabulary (ADR-0007, v10 kind 25).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -28,6 +28,13 @@ fn opt_field(name: &str, ty: Spec) -> Field {
     }
 }
 
+fn st(fields: Vec<Field>) -> Spec {
+    Spec::Struct {
+        fields,
+        open: false,
+    }
+}
+
 fn encode<T: Encode>(value: &T) -> Vec<u8> {
     let mut w = Writer::new();
     value.encode(&mut w).expect("encode");
@@ -35,13 +42,13 @@ fn encode<T: Encode>(value: &T) -> Vec<u8> {
 }
 
 fn inner() -> Spec {
-    Spec::Struct(vec![field("x", Spec::Str), field("n", Spec::Uint)])
+    st(vec![field("x", Spec::Str), field("n", Spec::U64)])
 }
 
 #[test]
 fn nested_compound_schemas_reference_the_declared_vocabulary() {
     let inner = inner();
-    let root = Spec::Struct(vec![
+    let root = st(vec![
         field("a", inner.clone()),
         opt_field("b", inner.clone()),
         field("c", Spec::List(Box::new(inner.clone()))),
@@ -66,14 +73,19 @@ fn nested_compound_schemas_reference_the_declared_vocabulary() {
         .encode_with_schema_vocab(&mut w, &schemas, VocabId(3))
         .expect("encode with schema vocab");
     let compressed = w.into_vec();
-    assert!(compressed.len() < plain.len(), "{} vs {}", compressed.len(), plain.len());
+    assert!(
+        compressed.len() < plain.len(),
+        "{} vs {}",
+        compressed.len(),
+        plain.len()
+    );
 
-    // Root stays inline: TAG_SCHEMA 0 then struct kind 9. Field a and optional b are refs 1,
-    // and the list's inner struct is also a ref.
+    // Root stays inline: TAG_SCHEMA 0 then struct kind 23 (0x17); field a/optional b use kind
+    // 25 refs: 0x19 id and optional 0x99 id.
     assert_eq!(compressed[0], 0x00);
-    assert_eq!(compressed[1], 0x09);
-    assert!(compressed.windows(2).any(|w| w == [0x0a, 0x01]));
-    assert!(compressed.windows(2).any(|w| w == [0x8a, 0x01]));
+    assert_eq!(compressed[1], 0x17);
+    assert!(compressed.windows(2).any(|w| w == [0x19, 0x01]));
+    assert!(compressed.windows(2).any(|w| w == [0x99, 0x01]));
 
     let mut r = Reader::new(&compressed);
     let back = TypedRecords::decode_with_schema_vocab(&mut r, &schemas, VocabId(3))
@@ -82,7 +94,6 @@ fn nested_compound_schemas_reference_the_declared_vocabulary() {
     assert_eq!(back.schema, root);
     assert_eq!(back.rows, rows);
 
-    // Kind 10 is refused without a schema vocabulary scope.
     let mut r = Reader::new(&compressed);
     assert!(TypedRecords::decode(&mut r).is_err());
     let mut w = Writer::new();
@@ -95,7 +106,7 @@ fn nested_compound_schemas_reference_the_declared_vocabulary() {
 
 #[test]
 fn scalars_stay_inline_and_unmatched_schemas_are_inline() {
-    let spec = Spec::Struct(vec![field("s", Spec::Str), field("u", Spec::Uint)]);
+    let spec = st(vec![field("s", Spec::Str), field("u", Spec::U64)]);
     let mut schemas = SchemaVocabs::new();
     let mut table = SchemaVocab::new(VocabId(1));
     assert_eq!(table.intern(&Spec::Str).expect("intern scalar"), 1);
@@ -130,10 +141,8 @@ fn static_tables_and_append_only_tables_agree_on_ids() {
     assert_eq!(dynamic.intern(&other).expect("intern"), 2);
     assert_eq!(dynamic.intern(&inner).expect("dedup"), 1);
 
-    // Duplicate static entries are refused (id lookup by schema equality would be ambiguous).
     assert!(SchemaVocab::from_specs(VocabId(1), [inner.clone(), inner]).is_err());
-    // Invalid schemas are validated at registration.
-    let dup = Spec::Struct(vec![field("a", Spec::Str), field("a", Spec::Int)]);
+    let dup = st(vec![field("a", Spec::Str), field("a", Spec::I64)]);
     assert!(SchemaVocab::new(VocabId(1)).intern(&dup).is_err());
 }
 
@@ -143,11 +152,7 @@ fn unknown_ids_and_bad_refs_are_refused() {
     let mut schemas = SchemaVocabs::new();
     schemas.insert(SchemaVocab::from_specs(VocabId(2), [inner.clone()]).expect("table"));
 
-    // Unknown id 9 and id 0 in a schema value.
-    for raw in [
-        vec![0x00, 0x0a, 0x09],
-        vec![0x00, 0x0a, 0x00],
-    ] {
+    for raw in [vec![0x00, 0x19, 0x09], vec![0x00, 0x19, 0x00]] {
         let mut r = Reader::new(&raw);
         assert!(
             Spec::decode_with_schema_vocab(&mut r, &schemas, VocabId(2)).is_err(),
@@ -155,15 +160,13 @@ fn unknown_ids_and_bad_refs_are_refused() {
         );
     }
 
-    // A root reference is accepted from a foreign producer and resolves to the table entry.
-    let mut r = Reader::new(&[0x00, 0x0a, 0x01]);
+    let mut r = Reader::new(&[0x00, 0x19, 0x01]);
     assert_eq!(
         Spec::decode_with_schema_vocab(&mut r, &schemas, VocabId(2)).expect("root ref"),
         inner
     );
 
-    // Missing scope for a kind-10 schema is an error.
-    let mut r = Reader::new(&[0x00, 0x0a, 0x01]);
+    let mut r = Reader::new(&[0x00, 0x19, 0x01]);
     assert!(Spec::decode(&mut r).is_err());
 }
 
@@ -177,8 +180,7 @@ fn a_reference_may_not_push_the_expanded_schema_past_the_depth_cap() {
     let mut schemas = SchemaVocabs::new();
     schemas.insert(SchemaVocab::from_specs(VocabId(5), [deep.clone()]).expect("table"));
 
-    // Root struct, field `a` references a depth-64 schema at depth 2: 2 + 64 - 1 = 65 > 64.
-    let root = Spec::Struct(vec![field("a", deep)]);
+    let root = st(vec![field("a", deep)]);
     let batch = TypedRecords {
         schema: root,
         rows: vec![],
@@ -189,8 +191,8 @@ fn a_reference_may_not_push_the_expanded_schema_past_the_depth_cap() {
             .encode_with_schema_vocab(&mut w, &schemas, VocabId(5))
             .is_err()
     );
-    // Decoding the same reference at depth 2 is refused too.
-    let raw = [0x00, 0x09, 0x01, 0x01, b'a', 0x0a, 0x01, 0x00];
+    // schema: 00 17 01 00(flags) 01 'a' 19 01
+    let raw = [0x00, 0x17, 0x01, 0x00, 0x01, b'a', 0x19, 0x01];
     let mut r = Reader::new(&raw);
     assert!(TypedRecords::decode_with_schema_vocab(&mut r, &schemas, VocabId(5)).is_err());
 }
@@ -198,15 +200,17 @@ fn a_reference_may_not_push_the_expanded_schema_past_the_depth_cap() {
 fn acc_depth(spec: &Spec) -> usize {
     match spec {
         Spec::List(inner) | Spec::Map(inner) => 1 + acc_depth(inner),
-        Spec::Struct(fields) => 1 + fields.iter().map(|f| acc_depth(&f.ty)).max().unwrap_or(0),
+        Spec::Struct { fields, .. } => {
+            1 + fields.iter().map(|f| acc_depth(&f.ty)).max().unwrap_or(0)
+        }
         _ => 1,
     }
 }
 
 #[test]
 fn optional_and_required_refs_round_trip_all_kinds() {
-    let inner = Spec::List(Box::new(Spec::Map(Box::new(Spec::Uint))));
-    let root = Spec::Struct(vec![field("rows", inner.clone()), opt_field("maybe", inner.clone())]);
+    let inner = Spec::List(Box::new(Spec::Map(Box::new(Spec::U64))));
+    let root = st(vec![field("rows", inner.clone()), opt_field("maybe", inner.clone())]);
     let mut schemas = SchemaVocabs::new();
     let mut table = SchemaVocab::new(VocabId(7));
     table.intern(&inner).expect("intern");
@@ -224,11 +228,11 @@ fn optional_and_required_refs_round_trip_all_kinds() {
         .encode_with_schema_vocab(&mut w, &schemas, VocabId(7))
         .expect("encode");
     let bytes = w.into_vec();
-    assert!(bytes.windows(2).any(|w| w == [0x0a, 0x01]));
-    assert!(bytes.windows(2).any(|w| w == [0x8a, 0x01]));
+    assert!(bytes.windows(2).any(|w| w == [0x19, 0x01]));
+    assert!(bytes.windows(2).any(|w| w == [0x99, 0x01]));
     let mut r = Reader::new(&bytes);
-    let back = TypedRecords::decode_with_schema_vocab(&mut r, &schemas, VocabId(7))
-        .expect("decode");
+    let back =
+        TypedRecords::decode_with_schema_vocab(&mut r, &schemas, VocabId(7)).expect("decode");
     r.finish().expect("no trailing bytes");
     assert_eq!(back.rows, rows);
     let _: Vec<Value> = rows;

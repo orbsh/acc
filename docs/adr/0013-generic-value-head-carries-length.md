@@ -2,7 +2,7 @@
 
 > **Languages:** English (primary) · [中文](0013-generic-value-head-carries-length.zh-CN.md)
 
-**Status:** Proposed (2026-12-21) — design; implementation pending, lands in the same `VERSION` 9 → 10 as ADR-0012. It adjusts ADR-0012's map framing (a container payload is length-delimited, no count) and turns the generic tag byte into a head byte; the per-entry key grammar of ADR-0012 is unchanged.
+**Status:** Accepted (2026-12-21) — landed as part of ADR-0014 in `VERSION` 10 (`crates/acc/src/lib.rs` variant head byte `payload_len << 4 | type`, escape `0xF0 | type` + vint; payload bounds validated; `skip_variant` skips whole subtrees from the head). It absorbs ADR-0012's map framing: a container payload is length-delimited, no count; the per-entry key grammar is unchanged.
 
 ## Context
 

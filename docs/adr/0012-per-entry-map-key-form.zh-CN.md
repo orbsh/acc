@@ -2,7 +2,7 @@
 
 > **语言：** [English](0012-per-entry-map-key-form.md)（主版本） · 中文
 
-**状态：** Proposed（2026-12-21）——设计已在讨论中确定；实现待做（`VERSION` 9 → 10）。取代 ADR-0003 的 map 级模式分裂（决策 4、5 的 tag 分家），退役 `TAG_MAP_VOCAB`。通用值头字节与容器框法（不再带 count，由载荷长度定界）归 ADR-0013；下面的键语法不变。
+**状态：** Accepted（2026-12-21）——作为 ADR-0014 的一部分在 `VERSION` 10 落地（variant 头字节在 `crates/acc/src/lib.rs`；键语法实现在 `crates/acc/src/lib.rs` 与 `crates/acc/src/typed.rs`；map 级 tag 分裂退役）。取代 ADR-0003 的 map 级模式分裂（决策 4、5 的 tag 分家），退役 `TAG_MAP_VOCAB`。
 
 ## 背景
 

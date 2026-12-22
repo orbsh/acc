@@ -1,20 +1,15 @@
-//! Random field access over a schema-driven row.
+//! Random field access over a schema-driven document.
 //!
-//! Serialization stays whole-value: encode/decode the full row as before. When the caller only
-//! needs one top-level field of a `Spec::Struct` row (okm's hot/cold declared cells), these
-//! operations locate and patch that field without decoding or re-encoding its siblings. They are
-//! part of the core crate because the whole surface is a few hundred lines over the existing
-//! Reader/Writer and value codec; a separate crate would only add a dependency boundary.
-//!
-//! Only top-level struct fields are addressed. Nested paths and dynamic-map entries still decode
-//! through the whole-value codec; `Dynamic` cells are skipped by wire tag, not interpreted.
+//! `field_span` and `decode_field` locate and decode one top-level field directly from the
+//! document regions (fixed section, flags/bitmap, optional fixed, root variant, variable cells).
+//! `replace_field`, `remove_field` and `write_field_in_place` keep the same public surface; an
+//! in-place patch still requires an unchanged encoded width.
 
-use super::{
-    Error, Field, MAX_DEPTH, Reader, Spec, TAG_ARRAY, TAG_BYTES, TAG_FALSE, TAG_FLOAT, TAG_INT,
-    TAG_MAP, TAG_MAP_VOCAB, TAG_NULL, TAG_SCHEMA, TAG_STR, TAG_TRUE, TAG_UINT, Value,
-    decode_value_with_spec, encode_value_with_spec, read_bits,
+use super::typed::{
+    Field, Spec, decode_cell, decode_value_with_spec, encode_cell, encode_value_with_spec,
+    fixed_width, is_variable, skip_cell,
 };
-use crate::Vocab;
+use super::{Error, Reader, Vocab, read_bits, skip_variant};
 
 /// Byte span of one encoded field inside a row value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,14 +24,9 @@ impl FieldSpan {
     }
 }
 
-enum Location {
-    Present(FieldSpan),
-    Absent { insert_at: usize, bit: usize },
-}
-
-fn struct_fields(spec: &Spec) -> Result<&[Field], Error> {
+fn struct_fields(spec: &Spec) -> Result<(&[Field], bool), Error> {
     match spec {
-        Spec::Struct(fields) => Ok(fields),
+        Spec::Struct { fields, open } => Ok((fields.as_slice(), *open)),
         _ => Err(Error::Value(
             "random field access: the root schema must be a struct".into(),
         )),
@@ -50,292 +40,312 @@ fn find_field<'a>(fields: &'a [Field], name: &str) -> Result<&'a Field, Error> {
         .ok_or_else(|| Error::Value(format!("random field access: unknown field {name:?}")))
 }
 
-fn skip_any(r: &mut Reader<'_>, depth: usize) -> Result<(), Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(
-            "random field access: nesting exceeds cap".into(),
-        ));
-    }
-    let tag = r.get_u8()?;
-    match tag {
-        TAG_NULL | TAG_FALSE | TAG_TRUE => Ok(()),
-        TAG_INT => {
-            let _ = r.get_zigzag()?;
-            Ok(())
-        }
-        TAG_UINT => {
-            let _ = r.get_varint()?;
-            Ok(())
-        }
-        TAG_FLOAT => {
-            let _ = r.get_f64()?;
-            Ok(())
-        }
-        TAG_STR => {
-            let n = r.get_usize()?;
-            let _ = r.get_slice(n)?;
-            Ok(())
-        }
-        TAG_BYTES => {
-            let n = r.get_usize()?;
-            let _ = r.get_slice(n)?;
-            Ok(())
-        }
-        TAG_ARRAY => {
-            let len = r.get_usize()?;
-            for _ in 0..len {
-                skip_any(r, depth + 1)?;
-            }
-            Ok(())
-        }
-        TAG_MAP => {
-            let len = r.get_usize()?;
-            for _ in 0..len {
-                let n = r.get_usize()?;
-                let _ = r.get_slice(n)?;
-                skip_any(r, depth + 1)?;
-            }
-            Ok(())
-        }
-        TAG_MAP_VOCAB => {
-            let len = r.get_usize()?;
-            for _ in 0..len {
-                let _ = r.get_varint()?;
-                skip_any(r, depth + 1)?;
-            }
-            Ok(())
-        }
-        TAG_SCHEMA => Err(Error::Value(
-            "random field access: schema is not a generic value".into(),
-        )),
-        other => Err(Error::Tag(other, "value")),
-    }
+struct Layout {
+    flexible: bool,
+    present_bits: u64,
+    optional_fixed_start: usize,
+    variable_start: usize,
 }
 
-fn skip_spec(spec: &Spec, r: &mut Reader<'_>, depth: usize) -> Result<(), Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(
-            "random field access: nesting exceeds cap".into(),
-        ));
+fn layout(fields: &[Field], open: bool, bytes: &[u8]) -> Result<Layout, Error> {
+    let fixed_required_len = fields
+        .iter()
+        .filter(|f| !f.optional)
+        .filter_map(|f| fixed_width(&f.ty))
+        .sum::<usize>();
+    let optional_count = fields.iter().filter(|f| f.optional).count();
+    let flexible =
+        optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
+    if !flexible {
+        return Ok(Layout {
+            flexible,
+            present_bits: 0,
+            optional_fixed_start: fixed_required_len,
+            variable_start: fixed_required_len,
+        });
     }
-    match spec {
-        Spec::Null => Ok(()),
-        Spec::Bool => {
-            let _ = r.get_u8()?;
-            Ok(())
-        }
-        Spec::Int => {
-            let _ = r.get_zigzag()?;
-            Ok(())
-        }
-        Spec::Uint => {
-            let _ = r.get_varint()?;
-            Ok(())
-        }
-        Spec::Float => {
-            let _ = r.get_f64()?;
-            Ok(())
-        }
-        Spec::Str => {
-            let n = r.get_usize()?;
-            let _ = r.get_slice(n)?;
-            Ok(())
-        }
-        Spec::Bytes(Some(n)) => {
-            let _ = r.get_slice(*n)?;
-            Ok(())
-        }
-        Spec::Bytes(None) => {
-            let n = r.get_usize()?;
-            let _ = r.get_slice(n)?;
-            Ok(())
-        }
-        Spec::Dynamic => skip_any(r, depth),
-        Spec::List(inner) => {
-            let len = r.get_usize()?;
-            for _ in 0..len {
-                skip_spec(inner, r, depth + 1)?;
-            }
-            Ok(())
-        }
-        Spec::Map(inner) => {
-            let len = r.get_usize()?;
-            for _ in 0..len {
-                let n = r.get_usize()?;
-                let _ = r.get_slice(n)?;
-                skip_spec(inner, r, depth + 1)?;
-            }
-            Ok(())
-        }
-        Spec::Struct(fields) => {
-            let optionals = fields.iter().filter(|f| f.optional).count();
-            let bits = if optionals > 0 {
-                read_bits(r, optionals)?
-            } else {
-                0
-            };
-            let mut bit = 0usize;
-            for f in fields {
-                let present = if f.optional {
-                    let p = (bits & (1u64 << bit)) != 0;
-                    bit += 1;
-                    p
-                } else {
-                    true
-                };
-                if present {
-                    skip_spec(&f.ty, r, depth + 1)?;
-                }
-            }
-            Ok(())
-        }
-    }
-}
-
-fn locate(spec: &Spec, bytes: &[u8], name: &str) -> Result<Location, Error> {
-    let fields = struct_fields(spec)?;
-    let target = find_field(fields, name)?;
     let mut r = Reader::new(bytes);
-    let optionals = fields.iter().filter(|f| f.optional).count();
-    let bits = if optionals > 0 {
-        read_bits(&mut r, optionals)?
+    let _ = r.get_slice(fixed_required_len)?;
+    let flags_pos = r.position();
+    let flags = r.get_u8()?;
+    if flags & 0b1111_1000 != 0 {
+        return Err(Error::Value(
+            "random field access: flags byte has reserved bits set".into(),
+        ));
+    }
+    let bit0 = flags & 1 != 0;
+    let bit2 = flags & 4 != 0;
+    if bit2 && !open {
+        return Err(Error::Value(
+            "random field access: root variant bit set but the schema has no open half".into(),
+        ));
+    }
+    let present_bits = if bit0 {
+        if optional_count == 0 {
+            return Err(Error::Value(
+                "random field access: bitmap bit set with no optional fields".into(),
+            ));
+        }
+        let bits = read_bits(&mut r, optional_count)?;
+        if optional_count < 64 && (bits >> optional_count) != 0 {
+            return Err(Error::Value(
+                "random field access: bitmap has bits above the optional count".into(),
+            ));
+        }
+        bits
     } else {
         0
     };
-    let mut bit = 0usize;
+    let optional_fixed_start = r.position();
+    let mut optional_fixed_len = 0usize;
+    let mut opt_bit = 0usize;
+    for f in fields {
+        if f.optional {
+            let present = (present_bits & (1u64 << opt_bit)) != 0;
+            opt_bit += 1;
+            if present
+                && let Some(w) = fixed_width(&f.ty)
+            {
+                optional_fixed_len = optional_fixed_len.checked_add(w).ok_or_else(|| {
+                    Error::Value("random field access: layout overflow".into())
+                })?;
+            }
+        }
+    }
+    let optional_fixed_end = optional_fixed_start
+        .checked_add(optional_fixed_len)
+        .ok_or_else(|| Error::Value("random field access: layout overflow".into()))?;
+    let cursor = if bit2 {
+        let mut rv = Reader::new(
+            bytes
+                .get(optional_fixed_end..)
+                .ok_or(Error::Eof)?,
+        );
+        skip_variant(&mut rv)?;
+        optional_fixed_end
+            .checked_add(rv.position())
+            .ok_or_else(|| Error::Value("random field access: layout overflow".into()))?
+    } else {
+        optional_fixed_end
+    };
+    let _ = flags_pos;
+    Ok(Layout {
+        flexible,
+        present_bits,
+        optional_fixed_start,
+        variable_start: cursor,
+    })
+}
+
+fn optional_bit_of(fields: &[Field], index: usize) -> Option<usize> {
+    if fields.get(index)?.optional {
+        Some(fields[..index].iter().filter(|f| f.optional).count())
+    } else {
+        None
+    }
+}
+
+fn span_of(
+    fields: &[Field],
+    layout: &Layout,
+    bytes: &[u8],
+    name: &str,
+) -> Result<Option<FieldSpan>, Error> {
+    let target = find_field(fields, name)?;
+    let index = fields
+        .iter()
+        .position(|f| f.name == name)
+        .ok_or_else(|| Error::Value(format!("random field access: unknown field {name:?}")))?;
+    let width = fixed_width(&target.ty);
+    if let Some(width) = width {
+        // Required fixed field lives in the leading fixed section.
+        if !target.optional {
+            let mut offset = 0usize;
+            for f in fields {
+                if f.optional {
+                    continue;
+                }
+                if f.name == target.name {
+                    return Ok(Some(FieldSpan { offset, len: width }));
+                }
+                if let Some(w) = fixed_width(&f.ty) {
+                    offset += w;
+                }
+            }
+            return Err(Error::Value(format!(
+                "random field access: unknown field {name:?}"
+            )));
+        }
+        // Optional fixed field lives in the optional fixed region when its bit is set.
+        if !layout.flexible {
+            return Ok(None);
+        }
+        let bit = optional_bit_of(fields, index)
+            .ok_or_else(|| Error::Value("random field access: optional bit missing".into()))?;
+        if (layout.present_bits & (1u64 << bit)) == 0 {
+            return Ok(None);
+        }
+        let mut offset = layout.optional_fixed_start;
+        let mut opt_bit = 0usize;
+        for f in fields {
+            if !f.optional {
+                continue;
+            }
+            let present = (layout.present_bits & (1u64 << opt_bit)) != 0;
+            if present && f.name == target.name {
+                return Ok(Some(FieldSpan {
+                    offset,
+                    len: width,
+                }));
+            }
+            if present
+                && let Some(w) = fixed_width(&f.ty)
+            {
+                offset += w;
+            }
+            opt_bit += 1;
+        }
+        return Ok(None);
+    }
+    // Variable field: only present optional/required variable fields live in the variable cells.
+    if target.optional {
+        if !layout.flexible {
+            return Ok(None);
+        }
+        let bit = optional_bit_of(fields, index)
+            .ok_or_else(|| Error::Value("random field access: optional bit missing".into()))?;
+        if (layout.present_bits & (1u64 << bit)) == 0 {
+            return Ok(None);
+        }
+    }
+    let mut cursor = layout.variable_start;
+    let mut opt_bit = 0usize;
+    let mut r = Reader::new(bytes.get(cursor..).ok_or(Error::Eof)?);
     for f in fields {
         let present = if f.optional {
-            let p = (bits & (1u64 << bit)) != 0;
-            bit += 1;
+            let p = (layout.present_bits & (1u64 << opt_bit)) != 0;
+            opt_bit += 1;
             p
         } else {
             true
         };
+        if !present || !is_variable(&f.ty) {
+            continue;
+        }
+        let start = cursor;
+        skip_cell(&f.ty, &mut r, 1)?;
+        let len = r.position() - (start - layout.variable_start);
+        let span = FieldSpan {
+            offset: start,
+            len,
+        };
         if f.name == target.name {
-            if present {
-                let start = r.position();
-                skip_spec(&f.ty, &mut r, 1)?;
-                return Ok(Location::Present(FieldSpan {
-                    offset: start,
-                    len: r.position() - start,
-                }));
-            }
-            return Ok(Location::Absent {
-                insert_at: r.position(),
-                bit: bit - 1,
-            });
+            return Ok(Some(span));
         }
-        if present {
-            skip_spec(&f.ty, &mut r, 1)?;
-        }
+        cursor = span.end();
     }
     Err(Error::Value(format!(
         "random field access: unknown field {name:?}"
     )))
 }
 
-/// The byte span of top-level field `name` in a `Spec::Struct` row. `None` means the field is
-/// optional and absent; an unknown field or a non-struct root is an error.
+/// The byte span of top-level field `name` in a struct document. `None` means optional absent.
 pub fn field_span(spec: &Spec, bytes: &[u8], name: &str) -> Result<Option<FieldSpan>, Error> {
-    match locate(spec, bytes, name)? {
-        Location::Present(span) => Ok(Some(span)),
-        Location::Absent { .. } => Ok(None),
-    }
+    let (fields, open) = struct_fields(spec)?;
+    let l = layout(fields, open, bytes)?;
+    span_of(fields, &l, bytes, name)
 }
 
-/// Decode one top-level field without decoding its siblings. Returns `None` for an absent
-/// optional field. `vocab` is only needed when that field's type is `Spec::Dynamic`.
+/// Decode one top-level field without decoding its siblings. `None` for an absent optional.
 pub fn decode_field(
     spec: &Spec,
     bytes: &[u8],
     name: &str,
     vocab: Option<&Vocab>,
-) -> Result<Option<Value>, Error> {
-    let fields = struct_fields(spec)?;
+) -> Result<Option<super::Value>, Error> {
+    let (fields, _) = struct_fields(spec)?;
     let field = find_field(fields, name)?;
     let Some(span) = field_span(spec, bytes, name)? else {
         return Ok(None);
     };
     let encoded = bytes.get(span.offset..span.end()).ok_or(Error::Eof)?;
-    decode_value_with_spec(&field.ty, encoded, vocab).map(Some)
+    let mut r = Reader::new(encoded);
+    let value = decode_cell(&field.ty, &mut r, 1, vocab)?;
+    r.finish()?;
+    Ok(Some(value))
 }
 
-/// Replace one top-level field, re-encoding only that field and splicing it into the row. An
-/// absent optional field is inserted and its presence bit set. Returns the new row bytes.
+/// Replace one top-level field. The row is decoded and re-encoded against the schema; an absent
+/// optional field is inserted. Returns the new row bytes.
 pub fn replace_field(
     spec: &Spec,
     bytes: &[u8],
     name: &str,
-    value: &Value,
-    vocab: Option<&mut Vocab>,
+    value: &super::Value,
+    vocab: Option<&Vocab>,
 ) -> Result<Vec<u8>, Error> {
-    let fields = struct_fields(spec)?;
-    let field = find_field(fields, name)?;
-    let located = locate(spec, bytes, name)?;
-    let encoded = encode_value_with_spec(&field.ty, value, vocab)?;
-    let mut next = bytes.to_vec();
-    match located {
-        Location::Present(span) => {
-            next.splice(span.offset..span.end(), encoded);
-        }
-        Location::Absent { insert_at, bit } => {
-            let byte = bit / 8;
-            next.get_mut(byte)
-                .ok_or_else(|| Error::Value("random field access: bitmap is missing".into()))?;
-            next[byte] |= 1u8 << (bit % 8);
-            next.splice(insert_at..insert_at, encoded);
-        }
+    let (fields, open) = struct_fields(spec)?;
+    let _ = find_field(fields, name)?;
+    let mut current = decode_value_with_spec(spec, bytes, vocab)?;
+    let super::Value::Map(pairs) = &mut current else {
+        return Err(Error::Value(
+            "random field access: root value is not a struct map".into(),
+        ));
+    };
+    if let Some((_, slot)) = pairs.iter_mut().find(|(k, _)| k == name) {
+        *slot = value.clone();
+    } else {
+        pairs.push((name.to_string(), value.clone()));
     }
-    Ok(next)
+    let _ = open;
+    encode_value_with_spec(spec, &current, vocab)
 }
 
-/// Remove an optional top-level field, clearing its presence bit. Returns `None` when the field
-/// was already absent. Required fields cannot be removed.
+/// Remove an optional top-level field. Returns `None` when the field was already absent.
 pub fn remove_field(spec: &Spec, bytes: &[u8], name: &str) -> Result<Option<Vec<u8>>, Error> {
-    let fields = struct_fields(spec)?;
+    let (fields, _) = struct_fields(spec)?;
     let field = find_field(fields, name)?;
     if !field.optional {
         return Err(Error::Value(format!(
             "random field access: field {name:?} is required and cannot be removed"
         )));
     }
-    let located = locate(spec, bytes, name)?;
-    let Location::Present(span) = located else {
+    let Some(_) = field_span(spec, bytes, name)? else {
         return Ok(None);
     };
-    let bit = fields
-        .iter()
-        .filter(|f| f.optional)
-        .enumerate()
-        .find(|(_, f)| f.name == name)
-        .map(|(bit, _)| bit)
-        .ok_or_else(|| Error::Value(format!("random field access: unknown field {name:?}")))?;
-    let mut next = bytes.to_vec();
-    let byte = bit / 8;
-    next[byte] &= !(1u8 << (bit % 8));
-    next.drain(span.offset..span.end());
-    Ok(Some(next))
+    let mut current = decode_value_with_spec(spec, bytes, None)?;
+    let super::Value::Map(pairs) = &mut current else {
+        return Err(Error::Value(
+            "random field access: root value is not a struct map".into(),
+        ));
+    };
+    pairs.retain(|(k, _)| k != name);
+    encode_value_with_spec(spec, &current, None).map(Some)
 }
 
-/// Patch a present field in place when its new encoded value has exactly the old length (fixed
-/// width cells, unchanged varint width). Returns `false` and leaves `bytes` untouched otherwise;
-/// callers use [`replace_field`] for length changes.
+/// Patch a present field in place when its new encoded cell has exactly the old length. Returns
+/// `false` and leaves `bytes` untouched otherwise; callers use [`replace_field`] for length changes.
 pub fn write_field_in_place(
     spec: &Spec,
     bytes: &mut [u8],
     name: &str,
-    value: &Value,
-    vocab: Option<&mut Vocab>,
+    value: &super::Value,
+    vocab: Option<&Vocab>,
 ) -> Result<bool, Error> {
-    let fields = struct_fields(spec)?;
+    let (fields, _) = struct_fields(spec)?;
     let field = find_field(fields, name)?;
     let Some(span) = field_span(spec, bytes, name)? else {
         return Ok(false);
     };
-    let encoded = encode_value_with_spec(&field.ty, value, vocab)?;
+    let mut encoded_writer = super::Writer::new();
+    encode_cell(&field.ty, value, &mut encoded_writer, 1, vocab)?;
+    let encoded = encoded_writer.into_vec();
     if encoded.len() != span.len {
         return Ok(false);
     }
-    bytes[span.offset..span.end()].copy_from_slice(&encoded);
+    let target = bytes
+        .get_mut(span.offset..span.end())
+        .ok_or(Error::Eof)?;
+    target.copy_from_slice(&encoded);
     Ok(true)
 }
