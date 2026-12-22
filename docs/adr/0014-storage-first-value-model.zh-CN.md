@@ -54,7 +54,7 @@ acc 是 okm 的值格式。okm 只管键、组织（slot/面/词典/索引 reduc
 
 对 okm 值模型的覆盖：`Variant` 的 `U8` `U16` `U32` `U64` `I64` `F64` `Str` `Bytes` `Bool` `Null` `Array` `Map` 对应定宽整数 kind、`f64`、`str`、`bytes`、`bool`、`null`、`list<variant>`、`map<variant>`（schema 已知时用类型化 `list<T>`/`map<V>`）；包装类型落成 `vocab<W>`、`vint<W>`、`quant<P>`、`offset(base)`、`reverse<T>`、`uuid4`/`uuid7`、`fixed_bytes(N)`，`Vector<T>` 变成 `list<T>`。纯消费方包装（`Secret`、`Ref`/`Refs` 的键嵌入）仍留在消费方语义里，不成为 acc 的 kind。
 
-**有符号数、ZigZag、vint。** vint 是无符号变长编码（前缀单调：字节序=数值序）。ZigZag 不是 varint，是压在有符号到无符号 varint 前的双射，让小绝对值保持短，但它破坏数值序。定宽有符号 schema 字段是二补码大端、不用 ZigZag；省空间的无符号字段用 `vint<uT>`（保序）；已知窗口内的有符号值用 `offset(base)` 或定宽。`variant` 层的整数用 **vint**：无符号直接编，有符号 ZigZag 后走 vint（ZigZag 唯一保留之处；variant 值不是键材料）。如果 ZigZag 要完全消失，有符号 variant 整数需要另定规则——§6 里唯一的开放细节。
+**有符号数、ZigZag、vint。** vint 是无符号变长编码（前缀单调：字节序=数值序），所以有符号值必须经一次有符号→无符号映射才能走 vint。三种映射各有取舍：**ZigZag**（`i -> (i << 1) ^ (i >> 63)`）让正负小绝对值都只占一字节、无分支，但破坏数值序——适合 `variant` 值（不是键材料），不适合有序字节；**符号翻转**（`i -> (i as uN) ^ sign_bit`）保序，但每个负数都落到范围顶端，-1 变成九字节 vint——有顺序没紧凑；**定宽二补码**则是有序 schema 字段本来就有的形态，宽度就是符号，不需要映射。决策：定宽有符号 schema 字段是二补码大端、不用 ZigZag（顺序来自宽度，键上的顺序变换由调用方键层做）；省空间的无符号字段用 `vint<uT>`；已知窗口内的有符号值用 `offset(base)` 或定宽；没有有符号 vint 字段类型。`variant` 层整数用 **vint**：无符号直接编，有符号 ZigZag 后走 vint（ZigZag 唯一保留之处）。如果 ZigZag 要完全消失，有符号 variant 退回无符号头长度定界的符号扩展极简大端（okm 旧动态线上）或固定 8 字节——§6 里唯一的开放细节。
 
 所有定宽数一律大端（okm 的线上）；acc 旧的 f64 小端消失。
 
@@ -76,6 +76,7 @@ struct 根的文档（一个存储行，或嵌套 struct）是一串按固定顺
 ```
 
 - 定宽字段从字节 0 开始；每个偏移是 schema 常量。可选定宽字段按存在者声明序排列；偏移由位图加 schema 宽度算出（每 struct 至多 64 个可选字段，算术有界）。缺席可选字段零字节。schema 没有可选、变长、开放根字段时，没有 flags 字节也没有位图。
+- **每个区域都可省略，布局随 schema 退化。** 只有定宽字段的 struct 就是定宽区本身（无 flags 字节）。只有根开放半、没有声明字段的 struct 根本不套 flags/区域——归一化为根 `variant` schema，文档就是一个 `variant` 值，形如 JSON。flags 字节只在 schema 有声明字段且灵活时存在；存在时 bit 0 控制位图是否出现，bit 1–2 说明后面的区是否存在。定宽区为空时下一个区就从字节 0 开始。
 - 复合类型（`list`、`map`、嵌套 `struct`）即使叶子全定宽也放在变长格；嵌套 struct 在自己的帧里编码一份自己的文档布局。（将来实测需要时可把静态尺寸的复合提升进定宽区。）
 - 变长格无 tag 且自定界：`str` = `[len vint][UTF-8]`；`bytes` = `[len vint][原始字节]`；`vint<T>` = vint 字节本身；`list<T>` = `[payload_len vint][元素格...]`（定宽元素打包，变长元素按格规则自定界，元素个数由载荷推出）；`map<V>` = `[payload_len vint][键 值格...]`（无 count）；嵌套 `struct` = `[payload_len vint][嵌套文档]`；`variant` 类型字段 = 一个 variant 值，头字节带长度（不再套帧）。
 - **字段与根开放半。** 字段可以声明为 `variant`，就是普通的自定界变长格（可多个）。另外 struct schema 可以声明一个开放根半（okm 的动态段）：它就是上面的根级 `variant` 段，在变长格之前、最后的一个区域，存在性在 flags bit 2。根为 `variant` 的 schema（没有声明字段的表）只编码那个 variant，没有区域、flags、位图。
@@ -115,7 +116,7 @@ okm 保留：键与键布局（段/面/slot）、ns 与字段名词典及其存�
 开工前要确认的点：
 
 1. 术语：`vint`、`variant`、`struct`、`collection`；`dynamic` 只作形容词。
-2. §1 的类型/包装，全部大端；`variant` 整数 = vint，有符号 variant 用 ZigZag 压 vint——或者 ZigZag 全去掉、另定有符号 variant 规则。
+2. §1 的类型/包装，全部大端；`variant` 整数 = vint，有符号 variant 用 ZigZag 压 vint——或者 ZigZag 全去掉、有符号 variant 用无长度头定界的符号扩展极简大端 / 固定 8 字节。
 3. 文档布局：`定宽 | flags 字节 | 位图? | 可选定宽 | 根 variant 段 | 变长格`；无逐区长度、无 `var_len`、无尾目录；根 variant 在变长格之前；flags 位是 optional/variable/variant-present，只有灵活 schema 才有 flags 字节。
 4. 字段级 `variant` 字段是普通自定界变长格；开放半另有一个根级 variant 段；每 struct 一个开放半。
 5. schema 只在类型化 collection（`[schema|ref][array|map][数据区]`）和带外嵌入；没有 `schema` 字段 kind。
