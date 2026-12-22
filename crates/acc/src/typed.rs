@@ -12,9 +12,10 @@ use std::collections::BTreeSet;
 use super::schema_vocab::{SchemaVocab, SchemaVocabs};
 use super::value::Value;
 use super::{
-    Decode, Encode, Error, MAX_DEPTH, Reader, TAG_SCHEMA, Vocab, VocabId, Vocabs, Writer,
-    decode_map_key, decode_variant, encode_map_key, encode_variant, json_to_variant_value,
-    skip_variant, variant_value_to_json,
+    Decode, Encode, Error, JSON_SAFE_INT_MAX, MAX_DEPTH, Reader, TAG_SCHEMA, Vocab, VocabId,
+    Vocabs, Writer, decode_map_key, decode_variant, encode_map_key, encode_variant, json_i64,
+    json_to_variant_value, json_u64, json_u128, parse_json_f64, parse_json_i64, parse_json_u64,
+    parse_json_u128, skip_variant, variant_value_to_json,
 };
 
 pub(crate) const KIND_NULL: u8 = 0;
@@ -1471,7 +1472,192 @@ pub(crate) fn decode_document(
 
 // ---------------------------------------------------------------------------------------------
 // JSON boundary conversion (schema-guided)
+//
+// Integers outside the f64 exact-integer range (±(2^53 - 1)) are decimal text literals; numeric
+// wrappers convert to their logical number first and then use the same rule. Uuids are RFC 4122
+// text, typed binary cells are `<kind>:<base64>`, and variant bytes are `acc:<base64>`.
 // ---------------------------------------------------------------------------------------------
+
+fn parse_uuid_text(s: &str) -> Result<Vec<u8>, Error> {
+    let mut hex = String::with_capacity(32);
+    for c in s.chars() {
+        if c == '-' {
+            continue;
+        }
+        if !c.is_ascii_hexdigit() {
+            return Err(Error::Value(format!("invalid uuid text {s:?}")));
+        }
+        hex.push(c);
+    }
+    if hex.len() != 32 {
+        return Err(Error::Value(format!("invalid uuid text {s:?}")));
+    }
+    let mut out = Vec::with_capacity(16);
+    for i in 0..16 {
+        let byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
+            .map_err(|_| Error::Value(format!("invalid uuid text {s:?}")))?;
+        out.push(byte);
+    }
+    Ok(out)
+}
+
+fn format_uuid_text(bytes: &[u8]) -> Result<String, Error> {
+    if bytes.len() != 16 {
+        return Err(Error::Value(format!(
+            "uuid needs 16 bytes, got {}",
+            bytes.len()
+        )));
+    }
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    ))
+}
+
+fn parse_typed_bytes(v: &JsonValue, kind: &str) -> Result<Vec<u8>, Error> {
+    let s = v
+        .as_str()
+        .ok_or_else(|| Error::Value(format!("expected a {kind}:<base64> string")))?;
+    let payload = match s.split_once(':') {
+        Some((prefix, rest)) if prefix == kind => rest,
+        Some((prefix, _)) => {
+            return Err(Error::Value(format!(
+                "expected a {kind}:<base64> string, got {prefix}: prefix"
+            )));
+        }
+        None => s,
+    };
+    super::base64_decode(payload)
+}
+
+fn format_scaled_decimal(scaled: i64, p: u8) -> String {
+    if p == 0 {
+        return scaled.to_string();
+    }
+    let neg = scaled < 0;
+    let mut digits = (scaled as i128).abs().to_string();
+    while digits.len() <= p as usize {
+        digits.insert(0, '0');
+    }
+    let split = digits.len() - p as usize;
+    let (int_part, frac_part) = digits.split_at(split);
+    let frac = frac_part.trim_end_matches('0');
+    let mut out = String::new();
+    if neg && (int_part != "0" || !frac.is_empty()) {
+        out.push('-');
+    }
+    out.push_str(int_part);
+    if !frac.is_empty() {
+        out.push('.');
+        out.push_str(frac);
+    }
+    out
+}
+
+fn parse_decimal_scaled(text: &str, p: u8) -> Result<i64, Error> {
+    let s = text.trim();
+    if s.is_empty() {
+        return Err(Error::Value("expected a decimal number".into()));
+    }
+    let (neg, rest) = match s.as_bytes()[0] {
+        b'-' => (true, &s[1..]),
+        b'+' => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let (mant, exp) = match rest.find(['e', 'E']) {
+        Some(i) => {
+            let exp = rest[i + 1..]
+                .parse::<i32>()
+                .map_err(|_| Error::Value(format!("invalid decimal number {text:?}")))?;
+            (&rest[..i], exp)
+        }
+        None => (rest, 0),
+    };
+    let (int_part, frac_part) = match mant.split_once('.') {
+        Some((a, b)) => (a, b),
+        None => (mant, ""),
+    };
+    if (int_part.is_empty() && frac_part.is_empty())
+        || !int_part.bytes().all(|b| b.is_ascii_digit())
+        || !frac_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(Error::Value(format!("invalid decimal number {text:?}")));
+    }
+    let mut digits = String::with_capacity(int_part.len() + frac_part.len());
+    digits.push_str(int_part);
+    digits.push_str(frac_part);
+    if digits.is_empty() {
+        digits.push('0');
+    }
+    let shift = p as i32 - frac_part.len() as i32 + exp;
+    if shift.unsigned_abs() > 38 {
+        return Err(Error::Value(format!(
+            "decimal number out of range {text:?}"
+        )));
+    }
+    let mut val: i128 = 0;
+    for b in digits.bytes() {
+        val = val
+            .checked_mul(10)
+            .and_then(|v| v.checked_add((b - b'0') as i128))
+            .ok_or_else(|| Error::Value(format!("decimal number out of range {text:?}")))?;
+    }
+    if shift >= 0 {
+        let factor = 10i128
+            .checked_pow(shift as u32)
+            .ok_or_else(|| Error::Value(format!("decimal number out of range {text:?}")))?;
+        val = val
+            .checked_mul(factor)
+            .ok_or_else(|| Error::Value(format!("decimal number out of range {text:?}")))?;
+    } else {
+        let div = 10i128
+            .checked_pow((-shift) as u32)
+            .ok_or_else(|| Error::Value(format!("decimal number out of range {text:?}")))?;
+        let q = val / div;
+        let r = val % div;
+        val = if r * 2 >= div { q + 1 } else { q };
+    }
+    if neg {
+        val = -val;
+    }
+    i64::try_from(val)
+        .map_err(|_| Error::Value(format!("decimal number out of i64 range {text:?}")))
+}
+
+fn quant_to_json(scaled: i64, p: u8) -> JsonValue {
+    if p == 0 {
+        return json_i64(scaled);
+    }
+    let dec = format_scaled_decimal(scaled, p);
+    if (scaled as i128).abs() <= JSON_SAFE_INT_MAX {
+        if !dec.contains('.')
+            && let Ok(i) = dec.parse::<i64>()
+        {
+            return json_i64(i);
+        }
+        if let Ok(f) = dec.parse::<f64>()
+            && let Some(num) = Number::from_f64(f)
+            && parse_decimal_scaled(&num.to_string(), p).ok() == Some(scaled)
+        {
+            return JsonValue::Number(num);
+        }
+    }
+    JsonValue::String(dec)
+}
+
+fn parse_quant_json(v: &JsonValue, p: u8) -> Result<i64, Error> {
+    let text = match v {
+        JsonValue::Number(n) => n.to_string(),
+        JsonValue::String(s) => s.clone(),
+        _ => return Err(Error::Value("expected a number".into())),
+    };
+    parse_decimal_scaled(&text, p)
+}
 
 pub(crate) fn json_to_native_spec(spec: &Spec, v: &JsonValue) -> Result<Value, Error> {
     Ok(match spec {
@@ -1484,49 +1670,31 @@ pub(crate) fn json_to_native_spec(spec: &Spec, v: &JsonValue) -> Result<Value, E
             _ => return Err(Error::Value("expected bool".into())),
         },
         Spec::U8 | Spec::U16 | Spec::U32 | Spec::U64 | Spec::Vint(_) => {
-            let u = v
-                .as_u64()
-                .ok_or_else(|| Error::Value("expected an unsigned integer".into()))?;
-            Value::Uint(u)
+            Value::Uint(parse_json_u64(v)?)
         }
         Spec::Vocab(width) => {
             if *width <= 8 {
-                let u = v
-                    .as_u64()
-                    .ok_or_else(|| Error::Value("expected an unsigned integer id".into()))?;
-                Value::Uint(u)
+                Value::Uint(parse_json_u64(v)?)
             } else {
-                let s = v.as_str().ok_or_else(|| {
-                    Error::Value("expected a base64 string for a wide vocab id".into())
-                })?;
-                Value::Bytes(super::base64_decode(s)?)
+                let id = parse_json_u128(v)?;
+                Value::Bytes(id.to_be_bytes().to_vec())
             }
         }
-        Spec::I8 | Spec::I16 | Spec::I32 | Spec::I64 | Spec::Quant(_) | Spec::Offset(_) => {
-            let i = v
-                .as_i64()
-                .ok_or_else(|| Error::Value("expected a signed integer".into()))?;
-            Value::Int(i)
+        Spec::I8 | Spec::I16 | Spec::I32 | Spec::I64 | Spec::Offset(_) => {
+            Value::Int(parse_json_i64(v)?)
         }
-        Spec::F32 | Spec::F64 => {
-            let f = v
-                .as_f64()
-                .ok_or_else(|| Error::Value("expected a number".into()))?;
-            if !f.is_finite() {
-                return Err(Error::Value("non-finite float".into()));
-            }
-            Value::Float(f)
-        }
+        Spec::Quant(p) => Value::Int(parse_quant_json(v, *p)?),
+        Spec::F32 | Spec::F64 => Value::Float(parse_json_f64(v)?),
         Spec::Str => match v {
             JsonValue::String(s) => Value::Str(s.clone()),
             _ => return Err(Error::Value("expected a string".into())),
         },
-        Spec::Bytes | Spec::FixedBytes(_) | Spec::Uuid4 | Spec::Uuid7 => {
-            let s = v
-                .as_str()
-                .ok_or_else(|| Error::Value("expected a base64 string for bytes".into()))?;
-            Value::Bytes(super::base64_decode(s)?)
-        }
+        Spec::Bytes => Value::Bytes(parse_typed_bytes(v, "bytes")?),
+        Spec::FixedBytes(_) => Value::Bytes(parse_typed_bytes(v, "fixed_bytes")?),
+        Spec::Uuid4 | Spec::Uuid7 => match v {
+            JsonValue::String(s) => Value::Bytes(parse_uuid_text(s)?),
+            _ => return Err(Error::Value("expected a uuid string".into())),
+        },
         Spec::Variant => json_to_variant_value(v)?,
         Spec::List(inner) => match v {
             JsonValue::Array(items) => {
@@ -1575,20 +1743,31 @@ pub(crate) fn native_to_json_spec(spec: &Spec, v: &Value) -> Result<JsonValue, E
             _ => return Err(native_type_error("bool", v)),
         },
         Spec::U8 | Spec::U16 | Spec::U32 | Spec::U64 | Spec::Vint(_) => match v {
-            Value::Uint(u) => JsonValue::Number(Number::from(*u)),
+            Value::Uint(u) => json_u64(*u),
             _ => return Err(native_type_error("unsigned integer", v)),
         },
         Spec::Vocab(width) => match v {
-            Value::Uint(u) => JsonValue::Number(Number::from(*u)),
-            Value::Bytes(b) if *width > 8 => JsonValue::String(super::base64_encode(b)),
+            Value::Uint(u) => json_u64(*u),
+            Value::Bytes(b) if *width > 8 => {
+                if b.len() != 16 {
+                    return Err(Error::Value(format!(
+                        "vocab<16> id needs 16 bytes, got {}",
+                        b.len()
+                    )));
+                }
+                let arr: [u8; 16] = b.as_slice().try_into().map_err(|_| Error::Eof)?;
+                json_u128(u128::from_be_bytes(arr))
+            }
             _ => return Err(native_type_error("vocab id", v)),
         },
-        Spec::I8 | Spec::I16 | Spec::I32 | Spec::I64 | Spec::Quant(_) | Spec::Offset(_) => {
-            match v {
-                Value::Int(i) => JsonValue::Number(Number::from(*i)),
-                _ => return Err(native_type_error("signed integer", v)),
-            }
-        }
+        Spec::I8 | Spec::I16 | Spec::I32 | Spec::I64 | Spec::Offset(_) => match v {
+            Value::Int(i) => json_i64(*i),
+            _ => return Err(native_type_error("signed integer", v)),
+        },
+        Spec::Quant(p) => match v {
+            Value::Int(i) => quant_to_json(*i, *p),
+            _ => return Err(native_type_error("quant (scaled i64)", v)),
+        },
         Spec::F32 | Spec::F64 => match v {
             Value::Float(f) => Number::from_f64(*f)
                 .map(JsonValue::Number)
@@ -1599,9 +1778,19 @@ pub(crate) fn native_to_json_spec(spec: &Spec, v: &Value) -> Result<JsonValue, E
             Value::Str(s) => JsonValue::String(s.clone()),
             _ => return Err(native_type_error("string", v)),
         },
-        Spec::Bytes | Spec::FixedBytes(_) | Spec::Uuid4 | Spec::Uuid7 => match v {
-            Value::Bytes(b) => JsonValue::String(super::base64_encode(b)),
+        Spec::Bytes => match v {
+            Value::Bytes(b) => JsonValue::String(format!("bytes:{}", super::base64_encode(b))),
             _ => return Err(native_type_error("bytes", v)),
+        },
+        Spec::FixedBytes(_) => match v {
+            Value::Bytes(b) => {
+                JsonValue::String(format!("fixed_bytes:{}", super::base64_encode(b)))
+            }
+            _ => return Err(native_type_error("bytes", v)),
+        },
+        Spec::Uuid4 | Spec::Uuid7 => match v {
+            Value::Bytes(b) => JsonValue::String(format_uuid_text(b)?),
+            _ => return Err(native_type_error("uuid bytes", v)),
         },
         Spec::Variant => variant_value_to_json(v)?,
         Spec::List(inner) => match v {

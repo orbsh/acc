@@ -305,7 +305,7 @@ fn json_boundary_round_trips_wrappers() {
         ],
         open: false,
     };
-    let value = serde_json::json!({"s": "hi", "v": {"k": [1, true]}, "b": "qrs="});
+    let value = serde_json::json!({"s": "hi", "v": {"k": [1, true]}, "b": "fixed_bytes:qrs="});
     let bytes = encode_with_spec(&spec, &value, None).unwrap();
     assert_eq!(decode_with_spec(&spec, &bytes, None).unwrap(), value);
 }

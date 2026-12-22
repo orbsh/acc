@@ -107,9 +107,9 @@ fn native_ints_preserve_sign_and_zero() {
 }
 
 #[test]
-fn json_boundary_uses_base64_and_tagged_strings() {
+fn json_boundary_uses_typed_bytes_and_tagged_variant_strings() {
     let spec = st(vec![field("raw", Spec::FixedBytes(4))]);
-    let value = json!({"raw": "AQIDBA=="});
+    let value = json!({"raw": "fixed_bytes:AQIDBA=="});
     let bytes = encode_with_spec(&spec, &value, None).expect("json encode");
     // fixed required 4 bytes followed by flags 0x00 (flexible? no: no optional/variable/open).
     assert_eq!(&bytes[..4], &[1, 2, 3, 4]);
@@ -119,7 +119,7 @@ fn json_boundary_uses_base64_and_tagged_strings() {
     );
 
     let variant_spec = st(vec![field("dyn", Spec::Variant)]);
-    let value = json!({"dyn": {"raw": "acc:bytes:3q2+7w==", "text": "hello"}});
+    let value = json!({"dyn": {"raw": "acc:3q2+7w==", "text": "hello"}});
     let bytes = encode_with_spec(&variant_spec, &value, None).expect("json encode variant");
     assert_eq!(
         decode_with_spec(&variant_spec, &bytes, None).expect("json decode variant"),

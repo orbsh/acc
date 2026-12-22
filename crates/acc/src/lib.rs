@@ -160,7 +160,7 @@ impl Writer {
             return;
         }
         self.buf
-            .push(varint_prefix(w) | ((v >> ((w - 1) * 8)) as u8 & (0xff >> w)));
+            .push(varint_prefix(w) | ((v >> ((w - 1) * 8)) as u8 & ((0xffu16 >> w) as u8)));
         let low = v & ((1u64 << ((w - 1) * 8)) - 1);
         let lb = low.to_be_bytes();
         self.buf.extend_from_slice(&lb[8 - (w - 1)..]);
@@ -247,7 +247,7 @@ impl<'a> Reader<'a> {
         } else {
             let bytes = self.get_slice(w - 1)?;
             let payload_bits = (w - 1) * 8 + (8 - w);
-            let hi = (first & (0xffu8 >> w)) as u64;
+            let hi = (first & ((0xffu16 >> w) as u8)) as u64;
             let mut low: u64 = 0;
             for &b in bytes {
                 low = (low << 8) | b as u64;
@@ -866,6 +866,94 @@ pub(crate) fn skip_variant(r: &mut Reader<'_>) -> Result<(), Error> {
     Ok(())
 }
 
+pub(crate) const JSON_SAFE_INT_MAX: i128 = 9_007_199_254_740_991;
+
+/// Render a signed integer as a JSON number when it fits JSON's exact integer range
+/// (±(2^53 - 1), the safe integer range of an f64), otherwise as a decimal text literal.
+pub(crate) fn json_i64(n: i64) -> JsonValue {
+    let v = n as i128;
+    if (-JSON_SAFE_INT_MAX..=JSON_SAFE_INT_MAX).contains(&v) {
+        JsonValue::Number(Number::from(n))
+    } else {
+        JsonValue::String(n.to_string())
+    }
+}
+
+/// Unsigned counterpart of [`json_i64`].
+pub(crate) fn json_u64(n: u64) -> JsonValue {
+    if n as u128 <= JSON_SAFE_INT_MAX as u128 {
+        JsonValue::Number(Number::from(n))
+    } else {
+        JsonValue::String(n.to_string())
+    }
+}
+
+/// u128 counterpart for the 16-byte `vocab<16>` id (still a number wrapper).
+pub(crate) fn json_u128(n: u128) -> JsonValue {
+    if n <= JSON_SAFE_INT_MAX as u128 {
+        JsonValue::Number(Number::from(n as u64))
+    } else {
+        JsonValue::String(n.to_string())
+    }
+}
+
+/// Parse a JSON number or a decimal text literal into a signed integer.
+pub(crate) fn parse_json_i64(v: &JsonValue) -> Result<i64, Error> {
+    match v {
+        JsonValue::Number(n) => n
+            .as_i64()
+            .ok_or_else(|| Error::Value(format!("expected a signed integer, got {n}"))),
+        JsonValue::String(s) => s
+            .parse::<i64>()
+            .map_err(|_| Error::Value(format!("expected a signed integer, got {s:?}"))),
+        _ => Err(Error::Value("expected a signed integer".into())),
+    }
+}
+
+/// Parse a JSON number or a decimal text literal into an unsigned integer.
+pub(crate) fn parse_json_u64(v: &JsonValue) -> Result<u64, Error> {
+    match v {
+        JsonValue::Number(n) => n
+            .as_u64()
+            .ok_or_else(|| Error::Value(format!("expected an unsigned integer, got {n}"))),
+        JsonValue::String(s) => s
+            .parse::<u64>()
+            .map_err(|_| Error::Value(format!("expected an unsigned integer, got {s:?}"))),
+        _ => Err(Error::Value("expected an unsigned integer".into())),
+    }
+}
+
+/// Parse a JSON number or a decimal text literal into a u128 (wide vocab ids).
+pub(crate) fn parse_json_u128(v: &JsonValue) -> Result<u128, Error> {
+    match v {
+        JsonValue::Number(n) => n
+            .as_u64()
+            .map(|u| u as u128)
+            .ok_or_else(|| Error::Value(format!("expected an unsigned integer, got {n}"))),
+        JsonValue::String(s) => s
+            .parse::<u128>()
+            .map_err(|_| Error::Value(format!("expected an unsigned integer, got {s:?}"))),
+        _ => Err(Error::Value("expected an unsigned integer".into())),
+    }
+}
+
+/// Parse a JSON number or a decimal text literal into a finite f64.
+pub(crate) fn parse_json_f64(v: &JsonValue) -> Result<f64, Error> {
+    let f = match v {
+        JsonValue::Number(n) => n
+            .as_f64()
+            .ok_or_else(|| Error::Value(format!("expected a number, got {n}")))?,
+        JsonValue::String(s) => s
+            .parse::<f64>()
+            .map_err(|_| Error::Value(format!("expected a number, got {s:?}")))?,
+        _ => return Err(Error::Value("expected a number".into())),
+    };
+    if !f.is_finite() {
+        return Err(Error::Value("non-finite float".into()));
+    }
+    Ok(f)
+}
+
 pub(crate) fn json_to_variant_value(v: &JsonValue) -> Result<Value, Error> {
     Ok(match v {
         JsonValue::Null => Value::Null,
@@ -887,6 +975,13 @@ pub(crate) fn json_to_variant_value(v: &JsonValue) -> Result<Value, Error> {
         JsonValue::String(s) => {
             if let Some(encoded) = s.strip_prefix("acc:bytes:") {
                 Value::Bytes(base64_decode(encoded)?)
+            } else if let Some(encoded) = s.strip_prefix("acc:") {
+                match base64_decode(encoded) {
+                    Ok(bytes) => Value::Bytes(bytes),
+                    Err(_) => Value::Str(s.clone()),
+                }
+            } else if let Some(number) = parse_large_int_text(s) {
+                number
             } else {
                 Value::Str(s.clone())
             }
@@ -912,13 +1007,13 @@ pub(crate) fn variant_value_to_json(v: &Value) -> Result<JsonValue, Error> {
     Ok(match v {
         Value::Null => JsonValue::Null,
         Value::Bool(b) => JsonValue::Bool(*b),
-        Value::Int(i) => JsonValue::Number(Number::from(*i)),
-        Value::Uint(u) => JsonValue::Number(Number::from(*u)),
+        Value::Int(i) => json_i64(*i),
+        Value::Uint(u) => json_u64(*u),
         Value::Float(f) => Number::from_f64(*f)
             .map(JsonValue::Number)
             .ok_or_else(|| Error::Value("variant: non-finite float".into()))?,
         Value::Str(s) => JsonValue::String(s.clone()),
-        Value::Bytes(bytes) => JsonValue::String(format!("acc:bytes:{}", base64_encode(bytes))),
+        Value::Bytes(bytes) => JsonValue::String(format!("acc:{}", base64_encode(bytes))),
         Value::List(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
@@ -938,6 +1033,29 @@ pub(crate) fn variant_value_to_json(v: &Value) -> Result<JsonValue, Error> {
             JsonValue::Object(map)
         }
     })
+}
+
+/// A variant JSON string holding a decimal integer outside JSON's safe range is the text-literal
+/// form of a large acc integer; small all-digit strings stay ordinary strings.
+fn parse_large_int_text(s: &str) -> Option<Value> {
+    if s.is_empty() {
+        return None;
+    }
+    let (negative, digits) = if let Some(rest) = s.strip_prefix('-') {
+        (true, rest)
+    } else {
+        (false, s)
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if negative {
+        let i = s.parse::<i64>().ok()?;
+        ((i as i128).unsigned_abs() > JSON_SAFE_INT_MAX as u128).then_some(Value::Int(i))
+    } else {
+        let u = s.parse::<u64>().ok()?;
+        (u as u128 > JSON_SAFE_INT_MAX as u128).then_some(Value::Uint(u))
+    }
 }
 
 fn encode_value(v: &JsonValue, w: &mut Writer) -> Result<(), Error> {
@@ -1443,7 +1561,7 @@ mod tests {
     fn value_layer_roundtrip() {
         let v = serde_json::json!({
             "a": 1, "neg": -2, "f": 1.5, "s": "hé", "t": true,
-            "arr": [null, false, [1, 2]], "big": u64::MAX,
+            "arr": [null, false, [1, 2]], "big": "18446744073709551615",
         });
         let bytes = encode_value_bytes(&v).unwrap();
         assert_eq!(decode_value_bytes(&bytes).unwrap(), v);
