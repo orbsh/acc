@@ -53,6 +53,10 @@ These are the properties the format is built around; the first is the one the re
 - DevTools — fluxen's Chrome extension decodes fluxen's vocabulary with its own typed wasm; acc ships the generic decoder for self-describing layers (ADR-0005).
 - okm — uses the value layer and typed rows as its payload encoding (okm's own keys stay in okm's order-preserving key encoding; the v2 merged document is decided, see okm ADR-0093).
 
+## Versioning
+
+Releases are tagged `v0.<wire>.<patch>`: the minor number is the wire `VERSION` byte (`v0.10.x` is wire version 10) and the patch number moves only when the wire version stays the same. A wire change always moves the minor (`0.10` → `0.11`); under Cargo's 0.x rules `^0.10` does not accept `0.11`, so a wire change is never a compatible upgrade. Rust API additions and fixes that keep the wire bytes unchanged ride a patch release. The major stays 0 while the Rust API is still settling; declaring 1.0, or moving the wire version into the major position (`v10.0.x`), is a separate decision — once a compatible minor bump can no longer carry a wire break, the wire version has to be the major number.
+
 ## History
 
 Split out of `fluxen`'s `crates/acc` (history preserved) on 2026-12-21. The original format decision is ADR 0080 in the fluxen repository; the format's own decisions live in [docs/adr](docs/adr/README.md).

@@ -53,6 +53,10 @@ JSON 边界约定：超出 JSON 精确 f64 整数范围（±(2^53 - 1)）的整�
 - DevTools：fluxen 的 Chrome 扩展用自己那份类型化 wasm 解 fluxen 词表；acc 提供自描述层的通用解码器（ADR-0005）。
 - okm：使用通用值层和类型化行作为负载编码（okm 自己的键仍用 okm 的有序键编码；v2 合并文档已确定，见 okm ADR-0093）。
 
+## 版本
+
+发布 tag 为 `v0.<wire>.<patch>`：次版本号就是线上的 `VERSION` 字节（`v0.10.x` 对应 wire 版本 10），修订号只在 wire 版本不变时递增。wire 变化一定推进次版本（`0.10` → `0.11`）；在 Cargo 的 0.x 规则下 `^0.10` 不接受 `0.11`，所以 wire 变化永远不会成为兼容升级。不改 wire 字节的 Rust API 增补与修缺陷走修订版。Rust API 尚未稳定期间主版本保持 0；宣布 1.0，或者把 wire 版本放到主版本位置（`v10.0.x`），是另一个决定——一旦兼容的次版本升级不能再承载 wire 变化，wire 版本就必须是主版本号。
+
 ## 历史
 
 2026-12-21 从 `fluxen` 的 `crates/acc` 切出（保留历史）。最初的格式决定是 fluxen 仓库的 ADR 0080；格式自身的决定在 [docs/adr](docs/adr/README.zh-CN.md)。
