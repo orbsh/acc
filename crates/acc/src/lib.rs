@@ -67,8 +67,9 @@ pub use vocab::{Vocab, VocabId, Vocabs};
 
 /// Wire format version: the first byte of every framed message (frames and uplink outflows).
 /// v10 is the ADR-0014 storage-first value model: schema kinds, variant head bytes, document
-/// regions, per-entry map keys and typed collections.
-pub const VERSION: u8 = 10;
+/// regions, per-entry map keys and typed collections. v11 keeps that value model unchanged and
+/// moves the version byte for the stamp schema landing (fluxen ADR-0083).
+pub const VERSION: u8 = 11;
 
 /// Maximum nesting depth of a schema tree and of the values that follow it.
 pub const MAX_DEPTH: usize = 64;
