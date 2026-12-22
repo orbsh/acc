@@ -23,6 +23,35 @@ JSON boundary conventions: integers outside JSON's exact f64 integer range (±(2
 
 Byte-level layout reference: [docs/internals/wire-format.md](docs/internals/wire-format.md).
 
+## Declaring schemas
+
+There is no runtime `CollectionSchema` object: a schema is a `Spec` value, or a Rust type that emits one. The declaration surface has four shapes, chosen by what travels on the wire:
+
+| API | declared by | schema on the wire | shape |
+|---|---|---|---|
+| `AccTyped` derive | Rust struct fields (`#[derive(AccTyped)]`, optional `#[acc(profile = "fixed")] / #[acc(profile = "compact")]`) | out of band (`typed_spec()`) | one v10 struct document or nested cell; `encode_typed_bytes` / `TypedCell::encode_typed_cell` |
+| `TypedRecords` | explicit `Spec` + JSON row objects | inline header: `[schema value][array kind byte 0x01][data area]` | self-describing typed collection (array over a struct schema), encoded with `encode_frame` or `Encode` |
+| `Records` | field names + variant-row cells | self-describing variant shape (names once, then variant values) | schema-less homogeneous rows; no `Spec` |
+| `AccWire` derive | Rust types; generated `Encode`/`Decode`/`Fields`/`Schema` | out of band; `vocab_json` exports the descriptor tree | closed declared values (fluxen's action list and `Outflow`) |
+
+`TypedRecords` is the collection entry point:
+
+```rust
+use acc::{Field, Spec, TypedRecords};
+
+let schema = Spec::structure(vec![
+    Field { name: "slot".into(), ty: Spec::Str, optional: false },
+    Field { name: "price".into(), ty: Spec::U64, optional: true },
+]);
+let batch = TypedRecords {
+    schema,
+    rows: vec![serde_json::json!({"slot": "a", "price": 3})],
+};
+let bytes = acc::encode_frame(&batch)?; // VERSION + schema + array kind + rows
+```
+
+`Spec` can be built from literals (`Spec::U32`, `Spec::List`, `Spec::Struct { fields, open }`), from the JSON descriptor (`Spec::from_value`) or from JSON Schema (`Spec::from_json_schema`); the JSON form is interchange/display, not the wire form. Rows of `TypedRecords` are JSON objects, not `AccTyped` values; an `AccTyped` type's schema is available through `T::typed_spec()`, but no adapter turns its values into `TypedRecords` rows. The wire grammar also defines a `map` collection container (`0x02`), while the current Rust API exposes the array case (`TypedRecords`) only. `Records` is the schema-less alternative when columns have no common type or no schema is wanted. The byte layout for both is in [docs/internals/wire-format.md](docs/internals/wire-format.md) §7; the decision is ADR-0014 §4.
+
 ## Ideas
 
 These are the properties the format is built around; the first is the one the rest follow from.
@@ -39,7 +68,9 @@ These are the properties the format is built around; the first is the one the re
 
 6. **A vocabulary interface makes map keys numeric.** Repeated map keys can be replaced by numeric ids resolved through a scoped vocabulary the caller owns and passes out of band. Each vocabulary has a `VocabId` scope with its own id space (ids start at 1, never reused); the consuming site declares the scope id at encode/decode time, the table is never inside the encoded value, and the table is either static or append-only. The form is per entry, not per map: a key vint of `0` introduces an inline string, `n >= 1` is an id, so hot keys cost one byte and cold/overflow keys stay inline in the same map. Encoding resolves against the tables read-only and never interns; allocation is the caller's. Structures do not need this: a typed record batch keeps its field names in the schema header once. A separate schema vocabulary does the same for compound schema subtrees: `SchemaVocab`/`SchemaVocabs` (same scoped, out-of-band, id-from-1, static or append-only shape, own registry so ids cannot collide with key names) backs schema kind 25 references; the root schema stays inline.
 
-7. **Where it stops.** acc's unsigned vints are prefix-monotonic (byte order equals value order), but acc is not an ordered key encoding: fixed-width signed fields are two's-complement (no sign flip), the variant layer's signed integers are ZigZag, lengths and presence bitmaps are not keys, and records/maps keep their caller order. Order transforms belong to the consuming key layer. Use a dedicated ordered encoding when the whole key must sort by bytes. acc is not columnar and deliberately not forward-compatible by field-skipping: a closed schema evolves by a version or schema identity, not by paying a tag on every field.
+7. **One declaration, two encoding profiles.** A typed Rust declaration can pick the document-level `compact` preset (the default: unsigned integers as vints, smaller on the wire) or `fixed` (integers at their declared widths, predictable cells for storage and direct access). Only these two presets exist — a profile name is one fixed set of integer encodings, not a bag of knobs — the choice applies to the whole document and nested types follow it, and the exported `Spec` records the resulting kinds.
+
+8. **Where it stops.** acc's unsigned vints are prefix-monotonic (byte order equals value order), but acc is not an ordered key encoding: fixed-width signed fields are two's-complement (no sign flip), the variant layer's signed integers are ZigZag, lengths and presence bitmaps are not keys, and records/maps keep their caller order. Order transforms belong to the consuming key layer. Use a dedicated ordered encoding when the whole key must sort by bytes. acc is not columnar and deliberately not forward-compatible by field-skipping: a closed schema evolves by a version or schema identity, not by paying a tag on every field.
 
 ## Layout
 

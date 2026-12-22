@@ -23,6 +23,35 @@ JSON 边界约定：超出 JSON 精确 f64 整数范围（±(2^53 - 1)）的整�
 
 字节层面的布局参考：[docs/internals/wire-format.zh-CN.md](docs/internals/wire-format.zh-CN.md)。
 
+## 声明 schema
+
+没有运行时的 `CollectionSchema` 对象：schema 就是一个 `Spec` 值，或者能产出它的 Rust 类型。声明面有四条，按线上携带什么来分：
+
+| API | 声明方式 | schema 在线上 | 形态 |
+|---|---|---|---|
+| `AccTyped` derive | Rust struct 字段（`#[derive(AccTyped)]`，可选 `#[acc(profile = "fixed")] / #[acc(profile = "compact")]`） | 带外（`typed_spec()`） | 一份 v10 struct 文档或嵌套 cell；`encode_typed_bytes` / `TypedCell::encode_typed_cell` |
+| `TypedRecords` | 显式 `Spec` + JSON 行对象 | 头部内联：`[schema 值][array 容器 kind 0x01][数据区]` | 自描述类型化 collection（struct schema 上的 array），用 `encode_frame` 或 `Encode` 编码 |
+| `Records` | 字段名 + variant 行格 | 自描述 variant 形状（名字写一次，然后每行 variant 值） | 无 schema 的同构行；没有 `Spec` |
+| `AccWire` derive | Rust 类型；生成 `Encode`/`Decode`/`Fields`/`Schema` | 带外；`vocab_json` 导出描述符树 | 闭合声明值（fluxen 的 action 列表和 `Outflow`） |
+
+`TypedRecords` 是 collection 的入口：
+
+```rust
+use acc::{Field, Spec, TypedRecords};
+
+let schema = Spec::structure(vec![
+    Field { name: "slot".into(), ty: Spec::Str, optional: false },
+    Field { name: "price".into(), ty: Spec::U64, optional: true },
+]);
+let batch = TypedRecords {
+    schema,
+    rows: vec![serde_json::json!({"slot": "a", "price": 3})],
+};
+let bytes = acc::encode_frame(&batch)?; // VERSION + schema + array kind + rows
+```
+
+`Spec` 可以直接用字面量构造（`Spec::U32`、`Spec::List`、`Spec::Struct { fields, open }`），也可以用 JSON 描述符（`Spec::from_value`）或 JSON Schema（`Spec::from_json_schema`）；JSON 形态是交换/显示形态，不是线上形态。`TypedRecords` 的行是 JSON 对象，不是 `AccTyped` 值；`AccTyped` 类型的 schema 可以从 `T::typed_spec()` 取得，但没有把它的值转成 `TypedRecords` 行的适配器。线格式还定义了 `map` 容器（`0x02`），当前 Rust API 只暴露 array 情形（`TypedRecords`）。列没有共同类型或不需要 schema 时用无 schema 的 `Records`。两者的字节布局见 [docs/internals/wire-format.zh-CN.md](docs/internals/wire-format.zh-CN.md) §7；决策见 ADR-0014 §4。
+
 ## 想法
 
 这些是格式围绕的性质；第一条是其余各条的根。
@@ -39,7 +68,9 @@ JSON 边界约定：超出 JSON 精确 f64 整数范围（±(2^53 - 1)）的整�
 
 6. **词表接口让 map 键数字化。** 高频 map 键可以换成数字 id，通过调用方拥有、带外传递的带作用域词表解析。每张词表有一个 `VocabId` 作用域和独立的 id 空间（id 从 1 开始，永不复用）；消费处在编码/解码时声明作用域 id，词表从不写进编码值，形态是静态的或只追加的。形态是逐条目的，不是整个 map 的：键 vint `0` 引出内联字符串，`n >= 1` 是 id，所以热键占一个字节、冷键与溢出键保持内联、同一个 map 可混用。编码只读解析词表，从不 intern；分配归调用方。结构不需要这个：带类型的记录批把字段名在 schema 头里写一次。独立的 schema 词表对复合 schema 子树做同样的事：`SchemaVocab`/`SchemaVocabs`（同样是带作用域、带外、id 从 1 起、静态或只追加的形态，独立注册表所以不会和键名 id 相撞）支撑 schema kind 25 引用；根 schema 保持内联。
 
-7. **它的边界。** acc 的无符号 vint 是前缀单调的（字节序等于值序），但 acc 不是有序键编码：定宽有符号字段是二补码（不做符号翻转），variant 层有符号整数是 ZigZag，长度和 presence 位图不是键，记录和 map 保持调用方顺序；顺序变换归消费方键层。整个键都要按字节排序时请用专门的有序编码。acc 不是列式，也不打算靠字段跳过做前向兼容：闭合 schema 的演进靠版本或 schema 身份，而不是给每个字段付 tag。
+7. **一份声明，两种编码 profile。** 类型化的 Rust 声明可以在文档级选 `compact` 预设（默认：无符号整数走 vint，线上更小）或 `fixed` 预设（整数按声明宽度写，cell 可预测，适合存储和直接访问）。只有这两个预设——profile 名字对应一组固定的整数编码，不是一堆旋钮；选择作用于整份文档，嵌套类型跟随父级，导出的 `Spec` 记录最终 kind。
+
+8. **它的边界。** acc 的无符号 vint 是前缀单调的（字节序等于值序），但 acc 不是有序键编码：定宽有符号字段是二补码（不做符号翻转），variant 层有符号整数是 ZigZag，长度和 presence 位图不是键，记录和 map 保持调用方顺序；顺序变换归消费方键层。整个键都要按字节排序时请用专门的有序编码。acc 不是列式，也不打算靠字段跳过做前向兼容：闭合 schema 的演进靠版本或 schema 身份，而不是给每个字段付 tag。
 
 ## 布局
 
