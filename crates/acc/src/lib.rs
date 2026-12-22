@@ -676,7 +676,7 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-fn encode_map_key(name: &str, w: &mut Writer, vocab: Option<&Vocab>) {
+pub(crate) fn encode_map_key(name: &str, w: &mut Writer, vocab: Option<&Vocab>) {
     if let Some(id) = vocab.and_then(|v| v.id_of(name)) {
         w.put_varint(id);
     } else {
@@ -1280,7 +1280,7 @@ fn variant_json_payload_len(
     })
 }
 
-fn variant_json_total_len(
+pub(crate) fn variant_json_total_len(
     v: &JsonValue,
     depth: usize,
     vocab: Option<&Vocab>,
@@ -1289,7 +1289,7 @@ fn variant_json_total_len(
     Ok(variant_head_len(payload) + payload)
 }
 
-fn encode_variant_json(
+pub(crate) fn encode_variant_json(
     v: &JsonValue,
     w: &mut Writer,
     depth: usize,
@@ -1395,7 +1395,7 @@ fn encode_variant_json(
     }
 }
 
-fn decode_variant_json(
+pub(crate) fn decode_variant_json(
     r: &mut Reader<'_>,
     depth: usize,
     vocab: Option<&Vocab>,

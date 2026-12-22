@@ -12,11 +12,12 @@ use std::collections::{BTreeSet, HashSet};
 use super::schema_vocab::{SchemaVocab, SchemaVocabs};
 use super::value::Value;
 use super::{
-    Decode, Encode, Error, JSON_SAFE_INT_MAX, MAX_DEPTH, Reader, TAG_SCHEMA, Vocab, VocabId,
-    Vocabs, Writer, decode_map_key, decode_variant, encode_map_key, encode_variant,
-    encode_variant_map_pairs, json_i64, json_to_variant_value, json_u64, json_u128, map_key_len,
-    parse_json_f64, parse_json_i64, parse_json_u64, parse_json_u128, skip_variant,
-    variant_head_len, variant_total_len, variant_value_to_json, varint_len,
+    Decode, Encode, Error, JSON_SAFE_INT_MAX, MAX_DEPTH, Reader, TAG_SCHEMA, V_MAP, Vocab, VocabId,
+    Vocabs, Writer, decode_map_key, decode_variant, decode_variant_json, encode_map_key,
+    encode_variant, encode_variant_json, encode_variant_map_pairs, json_i64, json_to_variant_value,
+    json_u64, json_u128, map_key_len, parse_json_f64, parse_json_i64, parse_json_u64,
+    parse_json_u128, skip_variant, variant_head_len, variant_json_total_len, variant_total_len,
+    variant_value_to_json, varint_len,
 };
 
 pub(crate) const KIND_NULL: u8 = 0;
@@ -2084,14 +2085,617 @@ pub fn decode_value_with_spec(
     Ok(value)
 }
 
+fn encode_json_fixed_cell(spec: &Spec, value: &JsonValue, w: &mut Writer) -> Result<(), Error> {
+    let native = json_to_native_spec(spec, value)?;
+    encode_fixed_cell(spec, &native, w)
+}
+
+fn decode_json_fixed_cell(spec: &Spec, r: &mut Reader<'_>) -> Result<JsonValue, Error> {
+    let native = decode_fixed_cell(spec, r)?;
+    native_to_json_spec(spec, &native)
+}
+
+struct JsonDocPlan<'a> {
+    values: Vec<Option<&'a JsonValue>>,
+    shape: DocumentShape,
+}
+
+fn prepare_json_doc<'a>(
+    fields: &[Field],
+    open: bool,
+    obj: &'a Map<String, JsonValue>,
+) -> Result<JsonDocPlan<'a>, Error> {
+    for k in obj.keys() {
+        if !open && !fields.iter().any(|f| f.name == *k) {
+            return Err(Error::Value(format!("unknown field {k:?}")));
+        }
+    }
+    let mut values: Vec<Option<&'a JsonValue>> = Vec::with_capacity(fields.len());
+    for f in fields {
+        let v = obj.get(&f.name);
+        if v.is_none() && !f.optional {
+            return Err(Error::Value(format!("missing required field {:?}", f.name)));
+        }
+        values.push(v);
+    }
+    let optional_count = fields.iter().filter(|f| f.optional).count();
+    let mut present_bits = 0u64;
+    let mut opt_bit = 0usize;
+    for (i, f) in fields.iter().enumerate() {
+        if f.optional {
+            if values[i].is_some() {
+                present_bits |= 1u64 << opt_bit;
+            }
+            opt_bit += 1;
+        }
+    }
+    let has_optional_present = present_bits != 0;
+    let mut has_variable = false;
+    let mut opt_bit = 0usize;
+    for (i, f) in fields.iter().enumerate() {
+        let present = if f.optional {
+            let p = (present_bits & (1u64 << opt_bit)) != 0;
+            opt_bit += 1;
+            p
+        } else {
+            values[i].is_some()
+        };
+        if present && is_variable(&f.ty) {
+            has_variable = true;
+            break;
+        }
+    }
+    let open_present = open && obj.keys().any(|k| !fields.iter().any(|f| f.name == *k));
+    let flexible = optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
+    Ok(JsonDocPlan {
+        values,
+        shape: DocumentShape {
+            optional_count,
+            present_bits,
+            has_optional_present,
+            has_variable,
+            open_present,
+            flexible,
+        },
+    })
+}
+
+fn json_doc_payload_len_with_plan(
+    fields: &[Field],
+    _open: bool,
+    obj: &Map<String, JsonValue>,
+    plan: &JsonDocPlan<'_>,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<usize, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "document: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    let shape = &plan.shape;
+    let mut len = 0usize;
+    for f in fields {
+        if !f.optional
+            && let Some(width) = fixed_width(&f.ty)
+        {
+            len += width;
+        }
+    }
+    if !shape.flexible {
+        return Ok(len);
+    }
+    len += 1;
+    if shape.has_optional_present {
+        len += shape.optional_count.div_ceil(8);
+    }
+    let mut opt_bit = 0usize;
+    for f in fields {
+        if f.optional {
+            let bit = opt_bit;
+            opt_bit += 1;
+            if (shape.present_bits & (1u64 << bit)) != 0
+                && !is_variable(&f.ty)
+                && let Some(width) = fixed_width(&f.ty)
+            {
+                len += width;
+            }
+        }
+    }
+    if shape.open_present {
+        let mut open_len = 0usize;
+        for (k, v) in obj
+            .iter()
+            .filter(|(k, _)| !fields.iter().any(|f| f.name == **k))
+        {
+            open_len += map_key_len(k, vocab);
+            open_len += variant_json_total_len(v, depth + 1, vocab)?;
+        }
+        len += variant_head_len(open_len) + open_len;
+    }
+    let mut opt_bit = 0usize;
+    for (i, f) in fields.iter().enumerate() {
+        let present = if f.optional {
+            let p = (shape.present_bits & (1u64 << opt_bit)) != 0;
+            opt_bit += 1;
+            p
+        } else {
+            true
+        };
+        if present && is_variable(&f.ty) {
+            let v = plan.values[i]
+                .ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
+            len += json_cell_len(&f.ty, v, depth + 1, vocab)?;
+        }
+    }
+    Ok(len)
+}
+
+fn encode_json_doc_with_plan(
+    fields: &[Field],
+    _open: bool,
+    obj: &Map<String, JsonValue>,
+    plan: &JsonDocPlan<'_>,
+    w: &mut Writer,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "document: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    let shape = &plan.shape;
+    for (i, f) in fields.iter().enumerate() {
+        if !f.optional && fixed_width(&f.ty).is_some() {
+            let v = plan.values[i]
+                .ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
+            encode_json_fixed_cell(&f.ty, v, w)?;
+        }
+    }
+    if !shape.flexible {
+        return Ok(());
+    }
+    let flags = u8::from(shape.has_optional_present)
+        | (u8::from(shape.has_variable) << 1)
+        | (u8::from(shape.open_present) << 2);
+    w.put_u8(flags);
+    if shape.has_optional_present {
+        super::write_bits(w, shape.present_bits, shape.optional_count);
+    }
+    let mut opt_bit = 0usize;
+    for (i, f) in fields.iter().enumerate() {
+        if f.optional {
+            let bit = opt_bit;
+            opt_bit += 1;
+            if is_variable(&f.ty) || (shape.present_bits & (1u64 << bit)) == 0 {
+                continue;
+            }
+            let v = plan.values[i]
+                .ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
+            encode_json_fixed_cell(&f.ty, v, w)?;
+        }
+    }
+    if shape.open_present {
+        let mut open_len = 0usize;
+        for (k, v) in obj
+            .iter()
+            .filter(|(k, _)| !fields.iter().any(|f| f.name == **k))
+        {
+            open_len += map_key_len(k, vocab);
+            open_len += variant_json_total_len(v, depth + 1, vocab)?;
+        }
+        w.put_variant_head(V_MAP, open_len);
+        for (k, v) in obj
+            .iter()
+            .filter(|(k, _)| !fields.iter().any(|f| f.name == **k))
+        {
+            encode_map_key(k, w, vocab);
+            encode_variant_json(v, w, depth + 1, vocab)?;
+        }
+    }
+    let mut opt_bit = 0usize;
+    for (i, f) in fields.iter().enumerate() {
+        let present = if f.optional {
+            let p = (shape.present_bits & (1u64 << opt_bit)) != 0;
+            opt_bit += 1;
+            p
+        } else {
+            true
+        };
+        if !present || !is_variable(&f.ty) {
+            continue;
+        }
+        let v =
+            plan.values[i].ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
+        encode_json_cell(&f.ty, v, w, depth + 1, vocab)?;
+    }
+    Ok(())
+}
+
+fn encode_json_doc(
+    fields: &[Field],
+    open: bool,
+    obj: &Map<String, JsonValue>,
+    w: &mut Writer,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<(), Error> {
+    let plan = prepare_json_doc(fields, open, obj)?;
+    encode_json_doc_with_plan(fields, open, obj, &plan, w, depth, vocab)
+}
+
+fn decode_json_doc(
+    fields: &[Field],
+    open: bool,
+    r: &mut Reader<'_>,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<JsonValue, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "document: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    let optional_count = fields.iter().filter(|f| f.optional).count();
+    let flexible = optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
+    let mut values: Vec<Option<JsonValue>> = vec![None; fields.len()];
+    for (i, f) in fields.iter().enumerate() {
+        if !f.optional && fixed_width(&f.ty).is_some() {
+            values[i] = Some(decode_json_fixed_cell(&f.ty, r)?);
+        }
+    }
+    let mut open_pairs = Map::new();
+    if flexible {
+        let flags = r.get_u8()?;
+        if flags & 0b1111_1000 != 0 {
+            return Err(Error::Value(format!(
+                "document: flags byte has reserved bits set ({flags:#04x})"
+            )));
+        }
+        let bit0 = flags & 0b0000_0001 != 0;
+        let bit1 = flags & 0b0000_0010 != 0;
+        let bit2 = flags & 0b0000_0100 != 0;
+        if bit2 && !open {
+            return Err(Error::Value(
+                "document: root variant segment present but the schema has no open half".into(),
+            ));
+        }
+        let present_bits = if bit0 {
+            if optional_count == 0 {
+                return Err(Error::Value(
+                    "document: flags bit 0 set but the schema has no optional fields".into(),
+                ));
+            }
+            let bits = super::read_bits(r, optional_count)?;
+            if optional_count < 64 && (bits >> optional_count) != 0 {
+                return Err(Error::Value(
+                    "document: presence bitmap has bits set above the optional field count".into(),
+                ));
+            }
+            bits
+        } else {
+            0
+        };
+        let mut opt_bit = 0usize;
+        for (i, f) in fields.iter().enumerate() {
+            if f.optional {
+                let present = (present_bits & (1u64 << opt_bit)) != 0;
+                opt_bit += 1;
+                if present && fixed_width(&f.ty).is_some() {
+                    values[i] = Some(decode_json_fixed_cell(&f.ty, r)?);
+                }
+            }
+        }
+        if bit2 {
+            let v = decode_variant_json(r, depth + 1, vocab)?;
+            match v {
+                JsonValue::Null => {}
+                JsonValue::Object(map) => open_pairs = map,
+                _ => {
+                    return Err(Error::Value(
+                        "document: root variant segment must be a variant map or null".into(),
+                    ));
+                }
+            }
+        }
+        let mut expected_variable = false;
+        let mut opt_bit = 0usize;
+        for (i, f) in fields.iter().enumerate() {
+            let present = if f.optional {
+                let p = (present_bits & (1u64 << opt_bit)) != 0;
+                opt_bit += 1;
+                p
+            } else {
+                true
+            };
+            if is_variable(&f.ty) && present {
+                expected_variable = true;
+                values[i] = Some(decode_json_cell(&f.ty, r, depth + 1, vocab)?);
+            }
+        }
+        if bit1 != expected_variable {
+            return Err(Error::Value(
+                "document: flags bit 1 disagrees with the present variable fields".into(),
+            ));
+        }
+    }
+    let mut out = Map::new();
+    for (i, f) in fields.iter().enumerate() {
+        if let Some(v) = values[i].take() {
+            out.insert(f.name.clone(), v);
+        }
+    }
+    for (k, v) in open_pairs {
+        if out.insert(k, v).is_some() {
+            return Err(Error::Value("duplicate open field".into()));
+        }
+    }
+    Ok(JsonValue::Object(out))
+}
+
+fn json_cell_len(
+    spec: &Spec,
+    value: &JsonValue,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<usize, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!("nesting exceeds {MAX_DEPTH}")));
+    }
+    if let Some(width) = fixed_width(spec) {
+        return Ok(width);
+    }
+    let payload_len = match spec {
+        Spec::Str => match value {
+            JsonValue::String(s) => s.len(),
+            _ => return Err(Error::Value("expected a string".into())),
+        },
+        Spec::Bytes => parse_typed_bytes(value, "bytes")?.len(),
+        Spec::Vint(width) => {
+            let u = parse_json_u64(value)?;
+            let bits = (*width as u32) * 8;
+            if bits < 64 && u >= (1u64 << bits) {
+                return Err(Error::Value(format!("vint<{width}> out of range")));
+            }
+            return Ok(varint_len(u));
+        }
+        Spec::List(inner) => match value {
+            JsonValue::Array(items) => {
+                if let Some(width) = fixed_width(inner) {
+                    if width == 0 {
+                        return Err(Error::Value(
+                            "list<null> has no per-element width to count elements".into(),
+                        ));
+                    }
+                    items.len() * width
+                } else {
+                    let mut p = 0usize;
+                    for item in items {
+                        p += json_cell_len(inner, item, depth + 1, vocab)?;
+                    }
+                    p
+                }
+            }
+            _ => return Err(Error::Value("expected an array".into())),
+        },
+        Spec::Map(inner) => match value {
+            JsonValue::Object(map) => {
+                let mut p = 0usize;
+                for (k, v) in map {
+                    p += map_key_len(k, vocab);
+                    p += json_cell_len(inner, v, depth + 1, vocab)?;
+                }
+                p
+            }
+            _ => return Err(Error::Value("expected an object".into())),
+        },
+        Spec::Struct { fields, open } => match value {
+            JsonValue::Object(obj) => {
+                let plan = prepare_json_doc(fields, *open, obj)?;
+                let n =
+                    json_doc_payload_len_with_plan(fields, *open, obj, &plan, depth + 1, vocab)?;
+                return Ok(varint_len(n as u64) + n);
+            }
+            _ => return Err(Error::Value("expected an object for a struct".into())),
+        },
+        Spec::Variant => return variant_json_total_len(value, depth, vocab),
+        _ => return Err(Error::Value("schema: not a variable-width kind".into())),
+    };
+    Ok(varint_len(payload_len as u64) + payload_len)
+}
+
+fn encode_json_cell(
+    spec: &Spec,
+    value: &JsonValue,
+    w: &mut Writer,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!("nesting exceeds {MAX_DEPTH}")));
+    }
+    if fixed_width(spec).is_some() {
+        return encode_json_fixed_cell(spec, value, w);
+    }
+    match spec {
+        Spec::Str => match value {
+            JsonValue::String(s) => {
+                w.put_usize(s.len());
+                w.put_raw(s.as_bytes());
+                Ok(())
+            }
+            _ => Err(Error::Value("expected a string".into())),
+        },
+        Spec::Bytes => {
+            let bytes = parse_typed_bytes(value, "bytes")?;
+            w.put_usize(bytes.len());
+            w.put_raw(&bytes);
+            Ok(())
+        }
+        Spec::Vint(width) => {
+            let u = parse_json_u64(value)?;
+            let bits = (*width as u32) * 8;
+            if bits < 64 && u >= (1u64 << bits) {
+                return Err(Error::Value(format!("vint<{width}> out of range")));
+            }
+            w.put_varint(u);
+            Ok(())
+        }
+        Spec::List(inner) => match value {
+            JsonValue::Array(items) => {
+                let payload_len = if let Some(width) = fixed_width(inner) {
+                    if width == 0 {
+                        return Err(Error::Value(
+                            "list<null> has no per-element width to count elements".into(),
+                        ));
+                    }
+                    items.len() * width
+                } else {
+                    let mut p = 0usize;
+                    for item in items {
+                        p += json_cell_len(inner, item, depth + 1, vocab)?;
+                    }
+                    p
+                };
+                w.put_usize(payload_len);
+                if fixed_width(inner).is_some() {
+                    for item in items {
+                        encode_json_fixed_cell(inner, item, w)?;
+                    }
+                } else {
+                    for item in items {
+                        encode_json_cell(inner, item, w, depth + 1, vocab)?;
+                    }
+                }
+                Ok(())
+            }
+            _ => Err(Error::Value("expected an array".into())),
+        },
+        Spec::Map(inner) => match value {
+            JsonValue::Object(map) => {
+                let mut payload_len = 0usize;
+                for (k, v) in map {
+                    payload_len += map_key_len(k, vocab);
+                    payload_len += json_cell_len(inner, v, depth + 1, vocab)?;
+                }
+                w.put_usize(payload_len);
+                for (k, v) in map {
+                    encode_map_key(k, w, vocab);
+                    encode_json_cell(inner, v, w, depth + 1, vocab)?;
+                }
+                Ok(())
+            }
+            _ => Err(Error::Value("expected an object".into())),
+        },
+        Spec::Struct { fields, open } => match value {
+            JsonValue::Object(obj) => {
+                let plan = prepare_json_doc(fields, *open, obj)?;
+                let doc_len =
+                    json_doc_payload_len_with_plan(fields, *open, obj, &plan, depth + 1, vocab)?;
+                w.put_usize(doc_len);
+                encode_json_doc_with_plan(fields, *open, obj, &plan, w, depth + 1, vocab)
+            }
+            _ => Err(Error::Value("expected an object for a struct".into())),
+        },
+        Spec::Variant => encode_variant_json(value, w, depth, vocab),
+        _ => Err(Error::Value("schema: not a variable-width kind".into())),
+    }
+}
+
+fn decode_json_cell(
+    spec: &Spec,
+    r: &mut Reader<'_>,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<JsonValue, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!("nesting exceeds {MAX_DEPTH}")));
+    }
+    if fixed_width(spec).is_some() {
+        return decode_json_fixed_cell(spec, r);
+    }
+    match spec {
+        Spec::Str => Ok(JsonValue::String(r.get_str()?)),
+        Spec::Bytes => {
+            let n = r.get_usize()?;
+            let bytes = r.get_slice(n)?;
+            Ok(JsonValue::String(format!(
+                "bytes:{}",
+                super::base64_encode(bytes)
+            )))
+        }
+        Spec::Vint(width) => {
+            let u = r.get_varint()?;
+            let bits = (*width as u32) * 8;
+            if bits < 64 && u >= (1u64 << bits) {
+                return Err(Error::Value(format!("vint<{width}> out of range")));
+            }
+            Ok(json_u64(u))
+        }
+        Spec::List(inner) => {
+            let len = r.get_usize()?;
+            let payload = r.get_slice(len)?;
+            let mut pr = Reader::new(payload);
+            let mut items = Vec::new();
+            if fixed_width(inner).is_some() {
+                while pr.remaining() > 0 {
+                    items.push(decode_json_fixed_cell(inner, &mut pr)?);
+                }
+            } else {
+                while pr.remaining() > 0 {
+                    items.push(decode_json_cell(inner, &mut pr, depth + 1, vocab)?);
+                }
+            }
+            pr.finish()?;
+            Ok(JsonValue::Array(items))
+        }
+        Spec::Map(inner) => {
+            let len = r.get_usize()?;
+            let payload = r.get_slice(len)?;
+            let mut pr = Reader::new(payload);
+            let mut map = Map::new();
+            while pr.remaining() > 0 {
+                let key = decode_map_key(&mut pr, vocab)?;
+                if map.contains_key(&key) {
+                    return Err(Error::Value(format!("duplicate map key {key:?}")));
+                }
+                let val = decode_json_cell(inner, &mut pr, depth + 1, vocab)?;
+                map.insert(key, val);
+            }
+            pr.finish()?;
+            Ok(JsonValue::Object(map))
+        }
+        Spec::Struct { fields, open } => {
+            let len = r.get_usize()?;
+            let payload = r.get_slice(len)?;
+            let mut pr = Reader::new(payload);
+            let value = decode_json_doc(fields, *open, &mut pr, depth + 1, vocab)?;
+            pr.finish()?;
+            Ok(value)
+        }
+        Spec::Variant => decode_variant_json(r, depth, vocab),
+        _ => Err(Error::Value("schema: not a variable-width kind".into())),
+    }
+}
+
 /// Encode one value from its JSON interchange form against a caller-supplied schema.
 pub fn encode_with_spec(
     spec: &Spec,
     value: &JsonValue,
     vocab: Option<&Vocab>,
 ) -> Result<Vec<u8>, Error> {
-    let native = json_to_native_spec(spec, value)?;
-    encode_value_with_spec(spec, &native, vocab)
+    validate_spec(spec)?;
+    let mut w = Writer::new();
+    match spec {
+        Spec::Struct { fields, open } => match value {
+            JsonValue::Object(obj) => encode_json_doc(fields, *open, obj, &mut w, 1, vocab)?,
+            _ => return Err(Error::Value("expected an object for a struct".into())),
+        },
+        Spec::Variant => encode_variant_json(value, &mut w, 1, vocab)?,
+        _ => encode_json_cell(spec, value, &mut w, 1, vocab)?,
+    }
+    Ok(w.into_vec())
 }
 
 /// Decode one value against a caller-supplied schema into its JSON interchange form.
@@ -2100,8 +2704,15 @@ pub fn decode_with_spec(
     bytes: &[u8],
     vocab: Option<&Vocab>,
 ) -> Result<JsonValue, Error> {
-    let native = decode_value_with_spec(spec, bytes, vocab)?;
-    native_to_json_spec(spec, &native)
+    validate_spec(spec)?;
+    let mut r = Reader::new(bytes);
+    let value = match spec {
+        Spec::Struct { fields, open } => decode_json_doc(fields, *open, &mut r, 1, vocab)?,
+        Spec::Variant => decode_variant_json(&mut r, 1, vocab)?,
+        _ => decode_json_cell(spec, &mut r, 1, vocab)?,
+    };
+    r.finish()?;
+    Ok(value)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2141,8 +2752,7 @@ impl TypedRecords {
             open,
         };
         for row in &self.rows {
-            let native = json_to_native_spec(&self.schema, row)?;
-            encode_cell(&row_spec, &native, &mut elements, 1, vocab)?;
+            encode_json_cell(&row_spec, row, &mut elements, 1, vocab)?;
         }
         w.put_usize(elements.as_slice().len());
         w.put_raw(elements.as_slice());
@@ -2171,8 +2781,7 @@ impl TypedRecords {
         };
         let mut rows = Vec::new();
         while pr.remaining() > 0 {
-            let value = decode_cell(&row_spec, &mut pr, 1, vocab)?;
-            rows.push(native_to_json_spec(&row_spec, &value)?);
+            rows.push(decode_json_cell(&row_spec, &mut pr, 1, vocab)?);
         }
         pr.finish()?;
         Ok(TypedRecords { schema, rows })
