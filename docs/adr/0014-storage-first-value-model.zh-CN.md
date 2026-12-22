@@ -2,7 +2,7 @@
 
 > **语言：** [English](0014-storage-first-value-model.md)（主版本） · 中文
 
-**状态：** Proposed（2026-12-21 修订）——价值主张级重构方案，待确认；作为下一个线上版本（`VERSION` 10）的一次破坏性落地。吸收 ADR-0012（逐条目 map 键形态）与 ADR-0013（头字节携带长度、可跳过的 variant 值）；保留下来的规则在下文重申，其余线上布局整体替换。术语：`varint` → **`vint`**；自描述值类型 `dynamic` → **`variant`**；`dynamic` 只保留形容词义（"此处没有静态 schema"）。
+**状态：** Proposed（2026-12-21 修订）——价值主张级重构方案，待确认；作为下一个线上版本（`VERSION` 10）的一次破坏性落地。吸收 ADR-0012（逐条目 map 键形态）与 ADR-0013（头字节携带长度、可跳过的 variant 值）；保留下来的规则在下文重申，其余线上布局整体替换。字节层面的规范参考：[docs/internals/wire-format.zh-CN.md](../internals/wire-format.zh-CN.md)。术语：`varint` → **`vint`**；自描述值类型 `dynamic` → **`variant`**；`dynamic` 只保留形容词义（"此处没有静态 schema"）。
 
 ## 背景与归属
 

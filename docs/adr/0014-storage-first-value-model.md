@@ -2,7 +2,7 @@
 
 > **Languages:** English (primary) · [中文](0014-storage-first-value-model.zh-CN.md)
 
-**Status:** Proposed (2026-12-21, revised) — value-proposition-level refactor proposal awaiting confirmation; lands as one breaking change in the next wire version (`VERSION` 10). It absorbs ADR-0012 (per-entry map key form) and ADR-0013 (length-carrying head, skippable variant values); their surviving rules are restated below, the rest of the wire layout is replaced. Terminology: `varint` → **`vint`**; the self-describing value type `dynamic` → **`variant`**; `dynamic` remains only as an adjective ("no static schema at this position").
+**Status:** Proposed (2026-12-21, revised) — value-proposition-level refactor proposal awaiting confirmation; lands as one breaking change in the next wire version (`VERSION` 10). It absorbs ADR-0012 (per-entry map key form) and ADR-0013 (length-carrying head, skippable variant values); their surviving rules are restated below, the rest of the wire layout is replaced. Byte-level normative reference: [docs/internals/wire-format.md](../internals/wire-format.md). Terminology: `varint` → **`vint`**; the self-describing value type `dynamic` → **`variant`**; `dynamic` remains only as an adjective ("no static schema at this position").
 
 ## Context and ownership
 

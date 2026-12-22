@@ -17,7 +17,7 @@ schema 不是外部 IDL，也不是第二种线格式：它是带 tag 0（`TAG_S
 
 带帧的消息是一个版本字节（`VERSION`，当前为 9）加编码后的值。值 tag 0 是 schema 值（schema kind 10 是 schema 词表引用）；通用值层的 tag 从 1 开始（`TAG_BYTES = 8` 是带长度前缀的原始字节串，JSON 里表现为 `acc:bytes:<base64>`）。Map 保持插入顺序。Schema kind 11 是透明 bytes（`Spec::Bytes`，可选固定宽度）。无符号整数用唯一一种前缀单调 varint（宽度由首字节前导 1 位数给出，负载大端，字节序等于值序），有符号整数用同一布局上的 zigzag varint；非最小宽度 varint 拒收。
 
-字节层面的布局说明（两套字节空间、schema 树及其定义形态、tag-free 单元格、`Dynamic` 与词表键 map 表面，以及与退役 okm nTLV 的对比）见 [docs/internals/value-codec.zh-CN.md](docs/internals/value-codec.zh-CN.md)。
+字节层面的布局说明：当前 v9 格式见 [docs/internals/value-codec.zh-CN.md](docs/internals/value-codec.zh-CN.md)；ADR-0014 目标格式（存储优先值模型，`VERSION` 10，实现待做）的权威参考见 [docs/internals/wire-format.zh-CN.md](docs/internals/wire-format.zh-CN.md)。
 
 ## 想法
 
