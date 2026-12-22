@@ -1,22 +1,30 @@
-# 0014 — Storage-first value model: okm's types in one document layout
+# 0014 — Storage-first value model: okm's value layer moves into acc
 
 > **Languages:** English (primary) · [中文](0014-storage-first-value-model.zh-CN.md)
 
-**Status:** Proposed (2026-12-21) — value-proposition-level refactor proposal awaiting confirmation; lands as one breaking change in the next wire version (`VERSION` 10). It absorbs ADR-0012 (per-entry map key form) and ADR-0013 (length-carrying head, skippable generic values); their surviving rules are restated below, the rest of the wire layout is replaced.
+**Status:** Proposed (2026-12-21, revised) — value-proposition-level refactor proposal awaiting confirmation; lands as one breaking change in the next wire version (`VERSION` 10). It absorbs ADR-0012 (per-entry map key form) and ADR-0013 (length-carrying head, skippable variant values); their surviving rules are restated below, the rest of the wire layout is replaced. Terminology: `varint` → **`vint`**; the self-describing value type `dynamic` → **`variant`**; `dynamic` remains only as an adjective ("no static schema at this position").
 
-## Context
+## Context and ownership
 
-acc is okm's payload and storage format. Its current shape grew serialization-first: a generic value layer whose values all carry type tags, schema-driven cells that are opaque `Spec::Bytes` cells interpreted by okm's side codec (`okm-core/src/v2/types.rs`), and a schema whose own type vocabulary is much narrower than okm's value model (`okm-value/src/value.rs` `Variant` plus okm's field wrappers). That is the wrong priority for a format whose primary job is storage:
+acc is okm's value format. okm keeps keys, organization (slots, faces, dictionaries, indexes/reduces/path), queries and algorithms; **the value side moves out of okm into acc**: value types, schema, wrappers, variants, vocabularies, document/collection layouts and their codecs. okm-value's value vocabulary (`Variant`, `Dict`, wrappers, dynamic-segment codec) and okm's encoding documents/ADRs move to acc; okm stays a consumer of value bytes and keeps only what is coupled to its key space.
 
-- okm stores one document per primary key and reads whole value slices; storage needs fixed-width fields at schema-computed offsets with zero copy, optional fields without sentinel hacks, mixed declared + open documents in one byte string, random access by schema offset and by length skip, and compact small rows.
-- Processing/serialization (typed batches, frames) and generic/dynamic values (open fields, JSON/wasm interchange) are second and third surfaces on the same types — they must be served, not used to pick the layout.
-- okm's type model already knows the shapes storage needs: static-width integers, floats, fixed byte arrays, uuids, vocabulary ids, fixed-point and offset arithmetic, varint, typed vectors, strings/bytes, plus a widthless dynamic `Variant` (unsigned/signed minimal big-endian, str, bytes, bool, null, array, map). acc should adopt that vocabulary instead of forcing okm to wrap everything in `Bytes`.
+The current acc grew serialization-first (generic values with per-cell tags, schema cells as opaque `Spec::Bytes` interpreted by an okm-side codec, a narrow schema vocabulary). Storage needs okm's value vocabulary directly: fixed-width fields at schema offsets (zero copy), optional fields without sentinels, mixed declared + open documents in one byte string, random access by schema offset and length skip, compact small rows. Serialization and generic values are supported surfaces over the same types, not the design driver.
 
 ## Decision
 
+### 0. Terminology
+
+| term | meaning |
+|---|---|
+| `vint` | unsigned prefix-monotonic variable-length integer (was `varint`, ADR-0011). Renamed so it does not collide with `variant`. |
+| `variant` | the self-describing, schema-less value layer (was `Dynamic` / generic value): type tags + payload, readable with no schema. Same word as Parquet/Snowflake VARIANT. |
+| `struct` | a schema-driven record/document (named fields, optional bitmap, regions below). A dynamic position with a schema supplied is a struct. |
+| `dynamic` | an adjective only: "no static schema at this position"; encoded as a `variant` when no schema is supplied, or as a `struct` / typed `collection` when one is. Not a type kind, not a tag. |
+| `collection` | a schema-bearing homogeneous container: schema (or schema-vocab ref) + container kind (`array` / `map`) + data area. The only self-describing place a schema embeds. |
+
 ### 1. Types: okm's vocabulary as acc's schema kinds
 
-Fixed-width kinds (byte width is a schema constant; a cell is raw bytes, no tag, no length):
+Fixed-width kinds (width is a schema constant; cell is raw bytes, no tag, no length):
 
 | kind | width | wire |
 |---|---|---|
@@ -32,90 +40,83 @@ Fixed-width kinds (byte width is a schema constant; a cell is raw bytes, no tag,
 | `reverse<T>` | width of T | bit-flipped fixed scalar (descending order in ordered bytes) |
 | `null` | 0 | nothing stored |
 
-Variable-width kinds (cell rules in §2):
+Variable-width kinds:
 
 | kind | notes |
 |---|---|
 | `str` | UTF-8, length-delimited |
 | `bytes` | raw bytes, length-delimited |
-| `varint<u16\|u32\|u64>` | unsigned prefix-monotonic varint (ADR-0011); order-preserving; self-delimiting |
-| `list<T>` | homogeneous typed list (okm `Vector<T>` is this kind; fixed-width elements pack without per-element frames) |
+| `vint<u16\|u32\|u64>` | unsigned prefix-monotonic variable integer; order-preserving; self-delimiting |
+| `list<T>` | homogeneous typed list (okm `Vector<T>` is this kind; fixed-width elements pack with no per-element frames) |
 | `map<V>` | string-semantic keys with per-entry key form (§3); not a list convention |
 | `struct { fields }` | named fields, optional bitmap, recursive document layout (§2) |
-| `dynamic` | self-describing generic value (§2) |
+| `variant` | self-describing value: usable as a field, a list/map element, or the root open half |
 
-Coverage of okm's value model: `Variant`'s `U8` `U16` `U32` `U64` `I64` `F64` `Str` `Bytes` `Bool` `Null` `Array` `Map` map to the fixed integer kinds, `f64`, `str`, `bytes`, `bool`, `null`, `list<dynamic>`, `map<dynamic>`; okm's wrappers land as `vocab<W>`, `varint<W>`, `quant<P>`, `offset(base)`, `reverse<T>`, `uuid4`/`uuid7`, `fixed_bytes(N)`, and `Vector<T>` becomes `list<T>`. Consumer-only wrappers (`Secret`, `Ref`/`Refs` key embedding) stay consumer semantics on top of fixed bytes or a declared relation, not acc kinds.
+Coverage: okm-value `Variant`'s `U8` `U16` `U32` `U64` `I64` `F64` `Str` `Bytes` `Bool` `Null` `Array` `Map` map to the fixed integer kinds, `f64`, `str`, `bytes`, `bool`, `null`, `list<variant>`, `map<variant>` (or typed `list<T>`/`map<V>` when a schema is known); wrappers land as `vocab<W>`, `vint<W>`, `quant<P>`, `offset(base)`, `reverse<T>`, `uuid4`/`uuid7`, `fixed_bytes(N)`, and `Vector<T>` becomes `list<T>`. Consumer-only wrappers (`Secret`, `Ref`/`Refs` key embedding) stay consumer semantics over fixed bytes / declared relations.
 
-**Dynamic values are widthless; fixed widths live in schema cells.** The generic value layer's type set is okm's dynamic vocabulary (UInt, Int, F64, Str, Bytes, Bool, Null, Array, Map): integers there are minimal big-endian — unsigned drops leading zero bytes (never empty), signed is the shortest sign-extended two's-complement run — bounded by the head's length; they are variable-*width* big-endian, not prefix varints. A typed `u32` field is its fixed 4 bytes in the fixed section; a dynamic value that came from a `u32` reads back as UInt (okm's widening rule, ADR-0010).
+**Signed numbers, ZigZag, vint.** A vint is an unsigned variable-length encoding (prefix-monotonic: byte order = numeric order). ZigZag is not a varint; it is a signed→unsigned bijection laid before an unsigned varint so small magnitudes stay short, and it destroys numeric order. Fixed-width signed schema fields are two's-complement big-endian, no ZigZag; unsigned space-saving fields use `vint<uT>` (order-preserving); signed values in a known window use `offset(base)` or a fixed width. The `variant` layer carries integers as **vint**: unsigned as-is, signed ZigZag-mapped over vint (the only surviving ZigZag use; variant values are not key material). If ZigZag must disappear entirely, signed variant integers need another rule — the one open detail in §6.
 
-**Signed numbers: no ZigZag.** A varint is an unsigned variable-length encoding (here prefix-monotonic, byte order = numeric order). ZigZag is not a varint; it is a signed→unsigned bijection laid before an unsigned varint so small magnitudes stay short, and it destroys numeric order (so it cannot ride an ordered key). The model has no ZigZag: fixed signed fields are two's-complement BE fixed width; dynamic signed values are minimal sign-extended BE bounded by the head length; the space-saving unsigned field type is `varint<uT>`; signed values with a known window use `offset(base)` or a fixed width. A signed compact ordered encoding is a future wrapper decision, not a default.
-
-Endianness is big-endian for every fixed-width number (okm's wire); the old acc f64 little-endian and okm-vs-acc mismatch disappears.
+Endianness is big-endian for every fixed-width number (okm's wire); old acc f64 little-endian goes away.
 
 ### 2. One document layout, regions inside one value
 
-A struct-rooted document (a storage row, or a nested struct) is one byte string of ordered regions — no second slot or segment, no offsets stored:
+A struct-rooted document (a storage row, or a nested struct) is one byte string of ordered regions — no second slot or segment, no stored offsets, no tail directory:
 
 ```text
-[fixed section]       required fixed-width fields, declaration order, raw bytes
-[presence bitmap]     ceil(optional_fields / 8) bytes, LSB first; omitted when the schema has no optional fields
-[optional fixed]      present optional fixed-width fields, declaration order, raw bytes
-[var_len varint]      only when the schema has variable fields AND a dynamic field that is present
-[variable cells]      present variable-width fields, declaration order, each self-delimiting
-[dynamic value]       the single dynamic field (if present), last: one generic value
+[fixed section]        required fixed-width fields, declaration order, raw bytes
+[flags byte]           present iff the schema is flexible (optional fields, variable fields, or an open root variant half):
+                         bit 0  any optional field is present -> presence bitmap follows
+                         bit 1  variable section is non-empty
+                         bit 2  root variant segment is present
+                         bits 3..7 reserved (must be 0)
+[presence bitmap]      ceil(optional_fields / 8) bytes, LSB first; only when bit 0 is set (else every optional is absent)
+[optional fixed]       present optional fixed-width fields, declaration order, raw bytes
+[root variant segment] one variant value iff bit 2 is set (its head carries the payload length); the open half of an okm row
+[variable cells]       present variable-width fields, declaration order; each self-delimiting by its schema kind
 ```
 
-- Fixed fields start at byte 0 of the document; each field's offset is a schema constant (affine over the widths of required fixed fields). Optional fixed fields are packed over the present ones in declaration order; offsets are computed by the bitmap plus schema widths (at most 64 optional fields, so bitmap arithmetic is bounded), and absent optionals contribute zero bytes. No optional region length is stored.
-- Composites (`list`, `map`, nested `struct`) are variable cells even if all their leaves are fixed; a nested struct encodes its own document layout inside its frame. (A statically sized composite can be promoted to the fixed section later if measurement wants it.)
-- Variable cells are tag-free (the schema knows the type) and self-delimiting:
-  - `str` = `[len varint][UTF-8]`; `bytes` = `[len varint][raw]` (the length is the frame);
-  - `varint<T>` = the prefix-monotonic varint bytes alone (self-delimiting by its prefix; no frame);
-  - `list<T>` = `[payload_len varint][element cells...]`: fixed-width elements are packed, variable elements self-delimit by their own cell rule; the element count is derived from the payload, not stored;
-  - `map<V>` = `[payload_len varint][key value cell...]` entries walk until the payload is consumed; no count;
-  - nested `struct` = `[payload_len varint][nested document]`;
-  - `dynamic` = one generic value (its head already carries the length; no outer frame).
-- The generic value layer (dynamic cells, `Records`, JSON/wasm interchange) keeps ADR-0013's head byte `[len:4][type:4]`: type nibble = okm's dynamic vocabulary (0 reserved for the schema value, remaining nibbles free), payload length 0..14 bytes inline or `15` + escaping varint; payload is bounded and must be consumed exactly; containers (`Array`, `Map`) are length-delimited payloads of elements / entries with no count; map entries use §3's key grammar; every generic value is skippable from its head. `MAX_DEPTH = 64` applies on both writers and readers.
-- A `struct` schema has at most one `dynamic` field; it is always the last region and rides the presence bitmap. A root schema of `dynamic` (a table with no declared fields) encodes the generic value alone, with no regions or bitmap.
-
-**Do optional, variable, and dynamic regions each need their own length?** No region carries a length except where one is needed for a jump:
-
-- Optional fixed region: no length — the bitmap plus schema widths give its extent and every offset.
-- Variable region: no section length by default — the schema plus bitmap say which cells are present and each cell self-delimits, so forward parsing and per-field skip are O(1) per cell. The single `var_len` varint exists only when a dynamic region follows variable fields, so a reader can jump over all variable cells to the dynamic value without walking them.
-- Dynamic region: no length — its generic head carries the payload length, and it is the last region (document end bound it as well).
-
-**Can region locators live at the tail?** A fixed-width tail directory (e.g. u32 `var_len`, or per-field offsets) is possible, but rejected as the default: the variable start is already schema+bitmap arithmetic, a prefix `var_len` costs 1–3 bytes only on documents that have both variable and dynamic halves while a footer costs fixed bytes on every document, streamed rows (`TypedRecords`) have no total row length so a tail footer breaks forward parsing, and the store hands whole value slices so tail-first access saves at most one read. A footer directory stays a recorded option if per-variable-field offsets are ever measured to be needed on large documents.
-
-Writer shape: lengths needed for frames (`str`/`bytes`/containers/nested struct/`var_len`) are computed by a sizing pass over the in-memory value (or from the value's slices), then the emit pass writes borrowed slices directly; no scratch buffer per container. Decoding is one forward pass; random access is schema arithmetic plus per-cell frame lengths.
+- Fixed fields start at byte 0; each offset is a schema constant. Optional fixed fields are packed over the present ones in declaration order; offsets come from the bitmap plus schema widths (≤64 optional fields, bounded arithmetic). Absent optionals add zero bytes. A schema with no optional, variable, or open-root field has no flags byte and no bitmap.
+- Composites (`list`, `map`, nested `struct`) are variable cells even if all leaves are fixed; a nested struct encodes its own document layout inside its frame. (A statically sized composite may be promoted to the fixed section later if measurement asks.)
+- Variable cells are tag-free and self-delimiting: `str` = `[len vint][UTF-8]`; `bytes` = `[len vint][raw]`; `vint<T>` = the vint bytes alone; `list<T>` = `[payload_len vint][element cells...]` (fixed elements packed, variable elements self-delimiting per cell rule, element count derived); `map<V>` = `[payload_len vint][key value cell...]` (no count); nested `struct` = `[payload_len vint][nested document]`; a `variant`-typed field = one variant value whose head carries its length (no extra frame).
+- **Fields vs the root open half.** A field may be declared `variant` and is then an ordinary self-delimiting variable cell (any number of them). Independently, a struct schema may declare an open root half (okm's dynamic segment): that one is the root-level `variant` segment above, last among the regions before the variable cells, with its existence in flags bit 2. A root schema of `variant` (a table with no declared fields) encodes that variant alone, with no regions, flags or bitmap.
+- **Each region's length? None.** Existence comes from the flags byte; extents come from schema constants + bitmap (optional fixed), the variant head length (root variant), and the document/frame end plus each cell's self-delimitation (variable section). Putting the root variant segment before the variable cells is what removes the last section length: the variant is reached by schema+bitmap arithmetic and skipped by its head length, while the variable cells are last and need no section length. With the variant after the variable cells one `var_len` vint would be needed to jump over them; the earlier placement saves that field and serves the open half sooner.
+- The `variant` layer keeps ADR-0013's head byte `[len:4][type:4]`: type nibble = okm's dynamic vocabulary (0 reserved for schema, free nibbles later), payload length 0..14 bytes inline or `15` + escaping vint; payload bounded and consumed exactly; containers (`array`, `map`) are length-delimited payloads of elements / entries with no count; map entries use §3's key grammar; every variant value is skippable from its head. `MAX_DEPTH = 64` on both writers and readers.
+- Writer: lengths needed for frames are computed by a sizing pass over the in-memory value, then the emit pass writes borrowed slices directly; no scratch buffer per container. Decoding is one forward pass; random access is schema arithmetic plus each cell's own length.
 
 ### 3. Map is its own type, not an nTLV array
 
-`map<V>` is a distinct type from `list<T>`; a map is string-keyed semantically (insertion order preserved, equality by content) and is never encoded as an array of name-tagged frames. Its wire is a length-delimited payload of entries, and each entry's key carries its own form as a varint (ADR-0012): `0` → inline string (`[len varint][UTF-8]`), `n ≥ 1` → vocabulary id in the active scope. Hot keys cost one id byte; cold keys and overflow keys stay inline strings; one map mixes both. The key grammar is identical in the schema-driven `map<V>` cell and in the generic `Map` value. Scope-less decode accepts maps whose keys are all inline strings and refuses an id key; duplicate keys are checked by resolved name across both forms; vocabulary tables are caller-owned, out of band, ids from 1, never renumbered. There is no `id = 0` array convention and no `(id, type, len, value)` frame list.
+`map<V>` is distinct from `list<T>`; keys are semantically strings (insertion order preserved, equality by content); never encoded as an array of name-tagged frames. New wire: a length-delimited payload of entries; each entry's key is a vint with its own form (ADR-0012): `0` → inline string (`[len vint][UTF-8]`), `n ≥ 1` → vocabulary id in the active scope (ids from 1, caller-owned, out of band, never renumbered). Hot keys cost one id byte; cold and overflow keys stay inline; one map mixes both. The same key grammar serves schema-driven `map<V>` cells and variant `Map` values. Scope-less decode accepts all-inline maps and refuses id keys; duplicate keys are checked by resolved name across both forms; there is no `id = 0` array convention and no `(id, type, len, value)` frame list.
 
-### 4. The schema is an acc value; its embedding points are explicit
+For reference, the **current** v9 layout this replaces: generic array = `TAG_ARRAY(9) + count vint + tagged values`; generic map = `TAG_MAP(10) + count + (len+UTF-8 key, tagged value)*` or `TAG_MAP_VOCAB(11) + count + (key id vint, tagged value)*`; schema-driven list/map cells = `count vint + elements` / `count vint + (len+UTF-8 key, value cell)*`, tag-free. The new layout drops counts (the payload length delimits), drops the separate vocabulary tag (per-entry key form), and makes array/map payloads length-delimited.
 
-The schema remains a first-class acc value (`TAG_SCHEMA = 0` plus the compact kind grammar), extended to the kinds in §1: the kind byte space is 0..127 (bit 7 stays the struct-field optional flag), wrapper kinds carry their params (`fixed_bytes(N)`, `vocab<W>`, `quant<P>`, `offset(base)`, `reverse<inner>`, `varint<W>`), compound kinds carry their nested schema, struct carries field count and names. Limits: depth 64, duplicate field names refused, ≤64 optional fields per struct, no recursive schemas (a schema is a finite tree; a schema-vocabulary ref expands to a finite tree; ADR-0007's kind 10 stays).
+### 4. The schema is an acc value; embedding is collection-scoped
 
-Allowed embedding points — and only these:
+The schema stays a first-class acc value (`TAG_SCHEMA = 0` plus the compact kind grammar), extended to §1's kinds: kind byte space 0..127 (bit 7 stays the struct-field optional flag), wrapper kinds carry params, compound kinds carry nested schemas, struct carries field count and names. Limits: depth 64, duplicate field names refused, ≤64 optional fields per struct, no recursive schemas (a schema is a finite tree; a schema-vocab ref expands to one; ADR-0007 kind 10 stays).
 
-1. **Batch/document header.** A self-describing batch or standalone document is `[schema value][rows or value bytes]` (`TypedRecords`, and a single-document wrapper); schema-vocabulary refs may compress repeated compound schemas, the root stays inline, one schema per batch.
-2. **Declared `schema` field kind.** A document field may be declared with the `schema` kind and carry a schema value as data (metadata rows, child-schema registries); the outer schema types that position explicitly.
-3. **Out of band (the storage default).** Table metadata (okm meta face / declaration) carries the schema; row bytes carry none.
+A schema that describes a single value inside itself is pointless — a `variant` is cheaper — so embedding is at **collection** scope and only there:
 
-A `dynamic` generic value still refuses `TAG_SCHEMA = 0` (a schema cannot hide inside an untyped value); a schema cannot contain itself; a schema-vocabulary ref requires the declared scope.
+1. **Typed collection** (self-describing, schema-bearing): header = `[schema value | schema-vocabulary ref]`, then container kind (`array` or `map`), then the data area — elements (array) or keyed entries (map) encoded by the schema's cell rules. One schema governs every element; a `TypedRecords` batch is the `array` case (schema + rows); the `map` case carries keyed values under one schema.
+2. **Out of band** (the storage default): table metadata (okm meta face / declaration) carries the schema; row bytes are structs with no schema bytes.
 
-### 5. What acc keeps
+There is no `schema` field kind; a schema cannot hide inside a `variant` (variant layer refuses type 0), cannot contain itself, and a schema-vocab ref needs its declared scope.
 
-The refactor replaces the value type set and the document layout; these existing features remain part of the proposition: schema-as-value with JSON-descriptor conversion and JSON Schema interchange (ADR-0004, 0006); schema-vocabulary refs (ADR-0007); caller-owned vocabularies with scopes and static/append-only tables (ADR-0003) extended per-entry (ADR-0012); tag-free schema-driven cells and the per-struct presence bitmap (ADR-0002); out-of-band schema codecs and the native value tree with JSON/base64 only at the boundary (ADR-0008); the dynamic field/root placements (ADR-0010); ordered maps and transparent bytes; prefix-monotonic varints (ADR-0011); random field access in core (ADR-0009) now backed by schema offsets and head lengths; typed record batches and the legacy `Records` batch; the declared-value layer (`AccWire` derive, `Fields`/`Schema` descriptors, `vocab_json`) used by fluxen — untouched by this refactor; the generic wasm decoder and PyO3 binding; strict validation (depth, non-minimal varints, duplicate names/keys, bounded payloads); the version byte, release discipline and bilingual ADR docs.
+### 5. What acc keeps, and what stays in okm
+
+acc owns and keeps: schema-as-value with JSON-descriptor/JSON Schema interchange; schema-vocabulary refs; caller-owned vocabularies (scopes, static/append-only, per-entry key form); tag-free schema-driven cells and presence bitmap; typed collections/batches and `Records`; variant layer with head-length skip; out-of-band schema codec and native value tree (JSON/base64 only at the boundary); ordered maps, transparent bytes; prefix-monotonic vint; random field access in core; strict validation; declared-value layer (`AccWire` derive, `Fields`/`Schema`/`vocab_json`, used by fluxen); wasm decoder and PyO3 binding; version byte and release discipline.
+
+okm keeps: keys and key layout (segments/faces/slots), namespace and field-name dictionaries and their storage faces, declaration/plan machinery, indexes/reduces/path indexes, queries and algorithms. On value bytes okm is only a consumer; okm-value types are replaced by acc types.
+
+**Documents and ADRs to move from okm to acc** on landing (with `.zh-CN.md` twins): okm ADR-0004 (value side and wrappers), ADR-0012 (object model / dynamic segment — the field-name vocabulary *faces* stay okm; split or move with an okm pointer), ADR-0018 (storage values are native), ADR-0032 (Vocab<N> categorical values — value-encoding part), ADR-0057 (dynamic segment block table), ADR-0060 (entry header byte and codec crate), ADR-0092 (declared payload typed column), ADR-0093 (value encoding v2 merged acc document); `docs/internals/dynamic-segment.md` (retired stub), the value-encoding sections of `MODELING.md`, and the module docs of `okm-value` (`value.rs`, `segment.rs`, `varint.rs`, wrappers). Key/face/query ADRs stay in okm. okm-value's value vocabulary becomes acc code (okm-value re-exports acc or dissolves into okm's consumption layer) — recorded against this ADR.
 
 ### 6. Migration and confirmation points
 
-One breaking landing, `VERSION` 9 → 10: it absorbs PLAN Phase 9/10 (ADR-0012/0013's surviving rules are included above; their remaining layout is replaced). Schema bytes change (new kinds and params, okm types become typed kinds instead of `Bytes` cells), every document layout changes (regions above), every generic value changes (head byte), and every consumer re-goldens: okm v2 (document codec, type mapping, meta schema), fluxen/reflux (currently on v8 — they jump v8 → v10), acc-wasm + Node golden, `bindings/acc-py`. The declared `AccWire` layer does not change.
+One breaking landing, `VERSION` 9 → 10: absorbs PLAN Phase 9/10 (ADR-0012/0013's surviving rules included above); the terminology changes (`varint` → `vint`, `Dynamic` → `variant`, `collection`) land in code and docs in the same commit series. Schema bytes change (new kinds/params, okm types as typed kinds instead of `Bytes`), document layout changes (regions above), variant values change (head byte, vint integers, per-entry map keys), and all consumers re-golden: okm v2, fluxen/reflux (currently on v8 → jump to v10), acc-wasm + Node golden, `bindings/acc-py`. The `AccWire` declared layer is untouched.
 
 Points to confirm before implementation:
 
-1. Type list and wrappers: the kinds in §1 (including `f32`, `uuid4`/`uuid7`, `vocab<W>`, `quant<P>`, `offset(base)`, `reverse<T>`, `varint<W>`, `list<T>` as okm's `Vector<T>`), and dropping ZigZag.
-2. Big-endian for all fixed-width numbers and floats; dynamic integers widthless minimal big-endian (okm's dynamic wire) rather than prefix varints.
-3. Region order `fixed | bitmap | optional fixed | var_len? | variable cells | dynamic`; `var_len` only before a present dynamic region; no tail footer.
-4. One `dynamic` field per struct, always last; root `dynamic` has no regions.
-5. Schema embedding points exactly as the three in §4 (including the `schema` field kind).
-6. Single `VERSION` 10 landing together with the okm/fluxen/reflux/wasm/py cutover.
+1. Terminology: `vint`, `variant`, `struct`, `collection`; `dynamic` as adjective only.
+2. Types/wrappers in §1 and big-endian everywhere; `variant` integer = vint, signed variant via ZigZag over vint — or drop ZigZag everywhere and state the signed-variant rule instead.
+3. Document layout: `fixed | flags byte | bitmap? | optional fixed | root variant segment | variable cells`; no per-region lengths, no `var_len`, no tail directory; root variant before variable cells; flags bits optional/variable/variant-present with the flags byte only for flexible schemas.
+4. Field-level `variant` fields are ordinary self-delimiting variable cells; the open half is additionally a root-level variant segment; one open half per struct.
+5. Schema embedding only via typed collection (`[schema|ref][array|map][data area]`) and out of band; no `schema` field kind.
+6. Move list from okm (§5) and the single `VERSION` 10 landing with all downstream cutovers.

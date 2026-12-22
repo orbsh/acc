@@ -1,22 +1,30 @@
-# 0014 — 存储优先的值模型：okm 的类型，一份文档布局
+# 0014 — 存储优先的值模型：okm 的值层移入 acc
 
 > **语言：** [English](0014-storage-first-value-model.md)（主版本） · 中文
 
-**状态：** Proposed（2026-12-21）——价值主张级重构方案，待确认；作为下一个线上版本（`VERSION` 10）的一次破坏性落地。吸收 ADR-0012（逐条目 map 键形态）与 ADR-0013（头字节携带长度、通用值可跳过）；保留下来的规则在下文重申，其余线上布局整体替换。
+**状态：** Proposed（2026-12-21 修订）——价值主张级重构方案，待确认；作为下一个线上版本（`VERSION` 10）的一次破坏性落地。吸收 ADR-0012（逐条目 map 键形态）与 ADR-0013（头字节携带长度、可跳过的 variant 值）；保留下来的规则在下文重申，其余线上布局整体替换。术语：`varint` → **`vint`**；自描述值类型 `dynamic` → **`variant`**；`dynamic` 只保留形容词义（"此处没有静态 schema"）。
 
-## 背景
+## 背景与归属
 
-acc 是 okm 的负载与存储格式。它现在的形态是按"序列化优先"长出来的：通用值层里每个值都带类型 tag；schema 驱动的格是不透明的 `Spec::Bytes` 格、由 okm 侧编解码器（`okm-core/src/v2/types.rs`）解释；schema 自己的类型词汇比 okm 的值模型（`okm-value/src/value.rs` 的 `Variant` 加 okm 的字段包装类型）窄得多。对于一个主要职责是存储的格式，这是错误的优先级：
+acc 是 okm 的值格式。okm 只管键、组织（slot/面/词典/索引 reduce 路径）、查询与算法；**值这一侧从 okm 移出，归 acc**：值类型、schema、包装、variant、词表、文档/集合布局及其编解码。okm-value 的值词汇（`Variant`、`Dict`、包装、动态段编解码）以及 okm 关于编码的文档/ADR 都移到 acc；okm 只是值字节的消费者，只保留与键空间耦合的部分。
 
-- okm 每个主键存一份文档、整片读值；存储需要：定宽字段在 schema 算出的偏移上零拷贝、可选字段不靠哨兵技巧、声明字段与开放字段在同一串字节里、按 schema 偏移和按长度跳过做到随机访问、小行紧凑。
-- 处理/序列化（类型化批、帧）和通用/动态值（开放字段、JSON/wasm 交换）是同一套类型上的第二、第三个表面——必须服务它们，但不能让它们决定布局。
-- okm 的类型模型已经有存储需要的形状：静态宽度整数、浮点、定长字节数组、uuid、词表 id、定点与偏移算术、varint、类型化向量、字符串/bytes，再加无宽度的动态 `Variant`（无符号/有符号最小大端、str、bytes、bool、null、array、map）。acc 应采用这套词汇，而不是逼 okm 把一切包进 `Bytes`。
+现在的 acc 是按序列化优先长出来的（通用值逐格带 tag；schema 格是不透明的 `Spec::Bytes`、由 okm 侧编解码解释；schema 词汇很窄）。存储需要直接使用 okm 的值词汇：定宽字段在 schema 偏移上零拷贝、可选字段不靠哨兵、声明与开放字段在同一串字节里、按 schema 偏移与长度跳过做随机访问、小行紧凑。序列化与通用值只是同一套类型上的表面，不是布局的主导。
 
 ## 决策
 
+### 0. 术语
+
+| 术语 | 含义 |
+|---|---|
+| `vint` | 无符号前缀单调变长整数（原 `varint`，ADR-0011）。改名避免与 `variant` 混淆。 |
+| `variant` | 自描述、无 schema 的值层（原 `Dynamic`/通用值）：类型 tag + 载荷，无需 schema 即可读。与 Parquet/Snowflake 的 VARIANT 同名。 |
+| `struct` | schema 驱动的记录/文档（命名字段、可选位图、下面的区域）。dynamic 位置给了 schema 就是 struct。 |
+| `dynamic` | 只作形容词："此处没有静态 schema"；无 schema 时编码成 `variant`，给了 schema 时编码成 `struct`/类型化 `collection`。不是类型 kind，不是 tag。 |
+| `collection` | 带 schema 的同质容器：schema（或 schema 词表引用）+ 容器 kind（`array`/`map`）+ 数据区。自描述里唯一允许嵌入 schema 的地方。 |
+
 ### 1. 类型：okm 的词汇作为 acc 的 schema kind
 
-定宽 kind（字节宽度是 schema 常量；格是原始字节，无 tag、无长度）：
+定宽 kind（宽度是 schema 常量；格是原始字节，无 tag、无长度）：
 
 | kind | 宽度 | 线上 |
 |---|---|---|
@@ -32,90 +40,83 @@ acc 是 okm 的负载与存储格式。它现在的形态是按"序列化优先"
 | `reverse<T>` | T 的宽度 | 位翻转的定宽标量（有序字节里降序） |
 | `null` | 0 | 不存字节 |
 
-变长 kind（格规则见 §2）：
+变长 kind：
 
 | kind | 说明 |
 |---|---|
 | `str` | UTF-8，长度定界 |
 | `bytes` | 原始字节，长度定界 |
-| `varint<u16\|u32\|u64>` | 无符号前缀单调 varint（ADR-0011）；保序；自定界 |
+| `vint<u16\|u32\|u64>` | 无符号前缀单调变长整数；保序；自定界 |
 | `list<T>` | 同质类型化列表（okm 的 `Vector<T>` 就是这个 kind；定宽元素打包，无逐元素帧） |
 | `map<V>` | 字符串语义的键，逐条目键形态（§3）；不是列表约定 |
 | `struct { fields }` | 命名字段、可选位图、递归文档布局（§2） |
-| `dynamic` | 自描述的通用值（§2） |
+| `variant` | 自描述值：可作字段、list/map 元素，或根级开放半 |
 
-对 okm 值模型的覆盖：`Variant` 的 `U8` `U16` `U32` `U64` `I64` `F64` `Str` `Bytes` `Bool` `Null` `Array` `Map` 对应定宽整数 kind、`f64`、`str`、`bytes`、`bool`、`null`、`list<dynamic>`、`map<dynamic>`；okm 的包装类型落成 `vocab<W>`、`varint<W>`、`quant<P>`、`offset(base)`、`reverse<T>`、`uuid4`/`uuid7`、`fixed_bytes(N)`，`Vector<T>` 变成 `list<T>`。纯消费方包装（`Secret`、`Ref`/`Refs` 的键嵌入）仍留在消费方语义里，不成为 acc 的 kind。
+对 okm 值模型的覆盖：`Variant` 的 `U8` `U16` `U32` `U64` `I64` `F64` `Str` `Bytes` `Bool` `Null` `Array` `Map` 对应定宽整数 kind、`f64`、`str`、`bytes`、`bool`、`null`、`list<variant>`、`map<variant>`（schema 已知时用类型化 `list<T>`/`map<V>`）；包装类型落成 `vocab<W>`、`vint<W>`、`quant<P>`、`offset(base)`、`reverse<T>`、`uuid4`/`uuid7`、`fixed_bytes(N)`，`Vector<T>` 变成 `list<T>`。纯消费方包装（`Secret`、`Ref`/`Refs` 的键嵌入）仍留在消费方语义里，不成为 acc 的 kind。
 
-**动态值是无宽度的；固定宽度活在 schema 格里。** 通用值层的类型集合是 okm 的动态词汇（UInt、Int、F64、Str、Bytes、Bool、Null、Array、Map）：那里的整数是极简大端——无符号删掉前导零字节（永不为空），有符号是最短的符号扩展二补码——由头字节的长度定界；它们是变宽的大端，不是前缀 varint。类型化的 `u32` 字段在定宽区就是它的固定 4 字节；从 `u32` 写进去的动态值读回成 UInt（okm 的展宽规则，ADR-0010）。
+**有符号数、ZigZag、vint。** vint 是无符号变长编码（前缀单调：字节序=数值序）。ZigZag 不是 varint，是压在有符号到无符号 varint 前的双射，让小绝对值保持短，但它破坏数值序。定宽有符号 schema 字段是二补码大端、不用 ZigZag；省空间的无符号字段用 `vint<uT>`（保序）；已知窗口内的有符号值用 `offset(base)` 或定宽。`variant` 层的整数用 **vint**：无符号直接编，有符号 ZigZag 后走 vint（ZigZag 唯一保留之处；variant 值不是键材料）。如果 ZigZag 要完全消失，有符号 variant 整数需要另定规则——§6 里唯一的开放细节。
 
-**有符号数：不要 ZigZag。** varint 是一种无符号变长编码（这里前缀单调，字节序等于数值序）。ZigZag 不是 varint；它是压在有符号到无符号 varint 前面的双射，让小绝对值保持短，同时破坏数值顺序（不能进有序键）。本模型不含 ZigZag：定宽有符号字段是二补码大端定宽；动态有符号值是符号扩展的极简大端、由头长度定界；省空间的带符号字段类型是 `varint<uT>`；落在已知窗口里的有符号值用 `offset(base)` 或定宽。带符号的紧凑保序编码要来也是将来的显式包装决策，不是默认。
-
-所有定宽数与浮点一律大端（okm 的线上）；acc 旧的 f64 小端以及 okm 与 acc 的字节序不一致随之消失。
+所有定宽数一律大端（okm 的线上）；acc 旧的 f64 小端消失。
 
 ### 2. 一份文档布局，区域都在同一个值里
 
-struct 根的文档（一个存储行，或嵌套 struct）是一串按固定顺序排列的区域——没有第二个 slot 或段，也不存偏移：
+struct 根的文档（一个存储行，或嵌套 struct）是一串按固定顺序排列的区域——没有第二个 slot 或段，不存偏移，也没有尾部目录：
 
 ```text
-[定宽区]       必填定宽字段，声明序，原始字节
-[存在位图]     ceil(可选字段数 / 8) 字节，LSB 在前；schema 没有可选字段时省略
-[可选定宽]     存在着的可选定宽字段，声明序，原始字节
-[var_len]      仅当 schema 有变长字段 且 有在场的 dynamic 字段时出现（一个 varint）
-[变长格]       存在着的变长字段，声明序，各自定界
-[dynamic 值]   唯一的 dynamic 字段（若在场），最后：一个通用值
+[定宽区]        必填定宽字段，声明序，原始字节
+[flags 字节]    schema 是"灵活"的（有可选字段、变长字段，或开放根 variant 半）时才出现：
+                  bit 0  有可选字段在场 -> 后跟存在位图
+                  bit 1  变长区非空
+                  bit 2  根 variant 段在场
+                  bits 3..7 保留（必须为 0）
+[存在位图]      ceil(可选字段数 / 8) 字节，LSB 在前；仅当 bit 0 置位（否则所有可选字段都缺席）
+[可选定宽]      存在着的可选定宽字段，声明序，原始字节
+[根 variant 段] 仅当 bit 2 置位时有一个 variant 值（头字节带载荷长度）；okm 行的开放半
+[变长格]        存在着的变长字段，声明序；各自按 schema kind 自定界
 ```
 
-- 定宽字段从文档字节 0 开始；每个字段的偏移是 schema 常量（必填定宽字段宽度的仿射和）。可选定宽字段按存在者声明序排列；偏移由位图加 schema 宽度算出（每 struct 至多 64 个可选字段，位图算术有界），缺席的可选字段零字节。不存可选区的长度。
-- 复合类型（`list`、`map`、嵌套 `struct`）即使叶子全定宽也放在变长格；嵌套 struct 在自己的帧内编码一份自己的文档布局。（将来实测需要时可把静态尺寸的复合提升进定宽区。）
-- 变长格无 tag（schema 知道类型）且自定界：
-  - `str` = `[len varint][UTF-8]`；`bytes` = `[len varint][原始字节]`（长度就是它的帧）；
-  - `varint<T>` = 前缀单调 varint 字节本身（靠前缀自定界，无额外帧）；
-  - `list<T>` = `[payload_len varint][元素格...]`：定宽元素打包，变长元素按自己的格规则自定界；元素个数由载荷推出，不存；
-  - `map<V>` = `[payload_len varint][键 值格...]`，条目走到载荷耗尽为止；不存 count；
-  - 嵌套 `struct` = `[payload_len varint][嵌套文档]`；
-  - `dynamic` = 一个通用值（头字节已经带长度，不再套帧）。
-- 通用值层（动态格、`Records`、JSON/wasm 交换）保留 ADR-0013 的头字节 `[len:4][type:4]`：类型半字节 = okm 的动态词汇（0 留给 schema 值，其余空位留给以后），载荷长度 0..14 字节内联或 `15` + 转义 varint；载荷受限且必须正好读完；容器（`Array`、`Map`）是元素/条目的长度定界载荷，不带 count；map 条目用 §3 的键语法；每个通用值都能从自己的头直接跳过。`MAX_DEPTH = 64` 写读两侧同时生效。
-- 每个 `struct` schema 至多一个 `dynamic` 字段；它永远在最后，并走存在位图。根为 `dynamic` 的 schema（没有声明字段的表）直接编码那个通用值，没有区域和位图。
-
-**可选、变长、动态每个区域都需要各自的长度吗？** 除了做跳转需要的场合，任何区域都不带长度：
-
-- 可选定宽区：不要长度——位图加 schema 宽度就给出它的范围和每个偏移。
-- 变长区：默认不要区长度——schema 加位图说明哪些格在场，每个格自定界，所以前向解析和逐字段跳过都是每格 O(1)。唯一的 `var_len` varint 只在变长字段后面还有 dynamic 区时出现，让读者跳过全部变长格直接到动态值。
-- 动态区：不要长度——通用值的头字节带载荷长度，而且它在最后（文档结尾也是它的界）。
-
-**大区定位可以放尾部吗？** 定宽的尾部目录（例如 u32 `var_len`，或逐字段偏移）是可能的，但默认否决：变长区起点已经是 schema+位图算术；前缀 `var_len` 只在同时有变长半和动态半的文档上花 1–3 字节，而尾部目录让每份文档付固定字节；流式行（`TypedRecords`）没有整行总长，尾目录会破坏前向解析；存储本来就把整片值交给读者，尾向优先至多少一次读。如果将来实测大文档确实需要逐变长字段的偏移，尾部目录作为已记录选项保留。
-
-写者形态：帧需要的长度（`str`/`bytes`/容器/嵌套 struct/`var_len`）由对内存里的值做尺寸预扫描算出（或直接取值的切片长度），然后写出遍历直接写借用的切片；不逐容器开临时缓冲。解码是单遍前向；随机访问靠 schema 算术加每格帧长度。
+- 定宽字段从字节 0 开始；每个偏移是 schema 常量。可选定宽字段按存在者声明序排列；偏移由位图加 schema 宽度算出（每 struct 至多 64 个可选字段，算术有界）。缺席可选字段零字节。schema 没有可选、变长、开放根字段时，没有 flags 字节也没有位图。
+- 复合类型（`list`、`map`、嵌套 `struct`）即使叶子全定宽也放在变长格；嵌套 struct 在自己的帧里编码一份自己的文档布局。（将来实测需要时可把静态尺寸的复合提升进定宽区。）
+- 变长格无 tag 且自定界：`str` = `[len vint][UTF-8]`；`bytes` = `[len vint][原始字节]`；`vint<T>` = vint 字节本身；`list<T>` = `[payload_len vint][元素格...]`（定宽元素打包，变长元素按格规则自定界，元素个数由载荷推出）；`map<V>` = `[payload_len vint][键 值格...]`（无 count）；嵌套 `struct` = `[payload_len vint][嵌套文档]`；`variant` 类型字段 = 一个 variant 值，头字节带长度（不再套帧）。
+- **字段与根开放半。** 字段可以声明为 `variant`，就是普通的自定界变长格（可多个）。另外 struct schema 可以声明一个开放根半（okm 的动态段）：它就是上面的根级 `variant` 段，在变长格之前、最后的一个区域，存在性在 flags bit 2。根为 `variant` 的 schema（没有声明字段的表）只编码那个 variant，没有区域、flags、位图。
+- **每个区域的长度？全不要。** 存在性来自 flags 字节；范围来自：schema 常量+位图（可选定宽）、variant 头长度（根 variant）、文档/帧结尾加每格自定界（变长区）。把根 variant 段放在变长格之前，正好去掉最后一个区长度：根 variant 由 schema+位图算术到达、由它的头长度跳过；变长格在最后不需要区长度。若把 variant 放在变长格之后，就需要一个 `var_len` vint 来跨过变长格；前放置省掉这个字段，也让开放半更早被访问。
+- `variant` 层保留 ADR-0013 的头字节 `[len:4][type:4]`：类型半字节 = okm 的动态词汇（0 留给 schema，其余空位留给以后），载荷长度 0..14 字节内联或 `15` + 转义 vint；载荷受限且必须正好读完；容器（`array`、`map`）是元素/条目的长度定界载荷、无 count；map 条目用 §3 的键语法；每个 variant 值都能从头字节直接跳过。`MAX_DEPTH = 64` 写读两侧同时生效。
+- 写者：帧需要的长度由对内存里的值做尺寸预扫描算出，写出遍历直接写借用的切片；不逐容器开临时缓冲。解码单遍前向；随机访问靠 schema 算术加每格自身长度。
 
 ### 3. map 是自己的类型，不是 nTLV 数组
 
-`map<V>` 是区别于 `list<T>` 的独立类型；map 语义上键是字符串（保持插入序、按内容判等），从不编码成一条带名字 tag 的帧数组。线上是条目组成的长度定界载荷，每个条目的键用 varint 自带形态（ADR-0012）：`0` → 内联字符串（`[len varint][UTF-8]`），`n ≥ 1` → 当前作用域的词表 id。热键花一个 id 字节；冷键与溢出键保持内联字符串；同一个 map 可以混用。schema 驱动的 `map<V>` 格与通用 `Map` 值用同一套键语法。无作用域解码接受全部内联键的 map、拒收 id 键；重复键按解析后的名字跨两种形态检查；词表由调用方拥有、带外、id 从 1 起、永不重排。没有 `id = 0` 的数组约定，也没有 `(id, type, len, value)` 帧列表。
+`map<V>` 是区别于 `list<T>` 的独立类型；键语义上是字符串（保持插入序、按内容判等）；从不编码成带名字 tag 的帧数组。新线上：条目组成的长度定界载荷；每个条目的键是自带形态的 vint（ADR-0012）：`0` → 内联字符串（`[len vint][UTF-8]`），`n ≥ 1` → 当前作用域的词表 id（id 从 1 起，调用方拥有，带外，永不重排）。热键一个 id 字节；冷键与溢出键保持内联；同一个 map 混用。schema 驱动的 `map<V>` 格与 variant `Map` 值用同一套键语法。无作用域解码接受全内联 map、拒收 id 键；重复键按解析后的名字跨形态查；没有 `id = 0` 数组约定，也没有 `(id, type, len, value)` 帧列表。
 
-### 4. schema 是 acc 的值；嵌入点是明确的
+对照被替换的**现行** v9 布局：通用 array = `TAG_ARRAY(9) + count vint + 带 tag 值`；通用 map = `TAG_MAP(10) + count + (len+UTF-8 键, 带 tag 值)*` 或 `TAG_MAP_VOCAB(11) + count + (键 id vint, 带 tag 值)*`；schema 驱动的 list/map 格 = `count vint + 元素` / `count vint + (len+UTF-8 键, 值格)*`，无 tag。新布局去掉 count（载荷长度定界），去掉单独的 vocab tag（逐条目键形态），array/map 载荷长度定界。
 
-schema 仍是一等 acc 值（`TAG_SCHEMA = 0` 加紧凑 kind 语法），扩展到 §1 的 kind：kind 字节空间为 0..127（bit 7 仍是 struct 字段的可选标志），包装 kind 带自己的参数（`fixed_bytes(N)`、`vocab<W>`、`quant<P>`、`offset(base)`、`reverse<inner>`、`varint<W>`），复合 kind 带嵌套 schema，struct 带字段数与名字。限制：深度 64、同 struct 内重复字段名拒收、每 struct 至多 64 个可选字段、不可递归（schema 是有限树；schema 词表引用展开后也是有限树；ADR-0007 的 kind 10 保留）。
+### 4. schema 是 acc 的值；嵌入在集合粒度
 
-允许的嵌入点——只有这三处：
+schema 仍是一等 acc 值（`TAG_SCHEMA = 0` 加紧凑 kind 语法），扩展到 §1 的 kind：kind 字节空间 0..127（bit 7 仍是 struct 字段的可选标志），包装 kind 带参数，复合 kind 带嵌套 schema，struct 带字段数与名字。限制：深度 64、同 struct 内重复字段名拒收、每 struct 至多 64 个可选字段、不可递归（schema 是有限树；schema 词表引用展开后也是有限树；ADR-0007 的 kind 10 保留）。
 
-1. **批/文档头。** 自描述批或独立文档是 `[schema 值][行或值字节]`（`TypedRecords`，以及单文档包装）；schema 词表引用可压缩重复的复合 schema，根保持内联，一批一个 schema。
-2. **声明的 `schema` 字段 kind。** 文档字段可以声明为 `schema` kind，承载作为数据的 schema 值（元数据行、子 schema 注册表）；外层 schema 显式地给这个位置定型。
-3. **带外（存储默认）。** 表元数据（okm 元数据面 / 声明）持有 schema；行字节不带。
+单个值在自身内部带描述它的 schema 没有意义——直接用 `variant` 更省——所以 schema 只在**集合**粒度嵌入：
 
-`dynamic` 通用值仍拒收 `TAG_SCHEMA = 0`（schema 不能藏在无类型值里）；schema 不能包含自身；schema 词表引用需要已声明的作用域。
+1. **类型化 collection**（自描述、带 schema）：头 = `[schema 值 | schema 词表引用]`，然后容器 kind（`array` 或 `map`），然后数据区——元素（array）或带键条目（map）按 schema 的格规则编码。一个 schema 管所有元素；`TypedRecords` 批就是 `array` 这一情形（schema + 行）；`map` 情形在一个 schema 下承载带键的值。
+2. **带外**（存储默认）：表元数据（okm 元数据面 / 声明）持有 schema；行字节是 struct，不带任何 schema 字节。
 
-### 5. acc 保留什么
+没有 `schema` 字段 kind；schema 不能藏在 `variant` 里（variant 层拒收 type 0），不能包含自身，schema 词表引用需要已声明的作用域。
 
-重构替换值类型集合与文档布局；以下既有特性仍属于价值主张：schema 作为值及其 JSON 描述符转换与 JSON Schema 交换（ADR-0004、0006）；schema 词表引用（ADR-0007）；调用方拥有、带作用域、静态或只追加的词表（ADR-0003）并按逐条目扩展（ADR-0012）；tag-free 的 schema 驱动格与每 struct 的存在位图（ADR-0002）；带外 schema 编解码与原生值树、JSON/base64 只在边界（ADR-0008）；动态字段/两种根放置（ADR-0010）；保序 map 与透明 bytes；前缀单调 varint（ADR-0011）；核心里的随机字段访问（ADR-0009）如今由 schema 偏移与头长度支撑；类型化记录批与遗留的 `Records` 批；fluxen 使用的声明值层（`AccWire` derive、`Fields`/`Schema` 描述符、`vocab_json`）——本次重构不动它；通用 wasm 解码器与 PyO3 绑定；严格校验（深度、非最小 varint、重名/重键、载荷边界）；版本字节、发布纪律与双语 ADR 文档。
+### 5. acc 保留什么，okm 留什么
+
+acc 拥有并保留：schema 作为值及其 JSON 描述符/JSON Schema 交换；schema 词表引用；调用方词表（作用域、静态/只追加、逐条目键形态）；tag-free 的 schema 驱动格与存在位图；类型化 collection/批与 `Records`；头长度可跳过的 variant 层；带外 schema 编解码与原生值树（JSON/base64 只在边界）；保序 map、透明 bytes；前缀单调 vint；核心里的随机字段访问；严格校验；fluxen 用的声明值层（`AccWire` derive、`Fields`/`Schema`/`vocab_json`）；wasm 解码器与 PyO3 绑定；版本字节与发布纪律。
+
+okm 保留：键与键布局（段/面/slot）、ns 与字段名词典及其存储面、声明/计划机制、索引/reduce/路径索引、查询与算法。对值字节 okm 只是消费者；okm-value 的类型换成 acc 类型。
+
+**落地时从 okm 移到 acc 的文档与 ADR**（连同 `.zh-CN.md` 孪生）：okm ADR-0004（值侧与包装）、ADR-0012（对象模型/动态段——字段名词汇表面留在 okm，拆分或搬走并留 okm 指针）、ADR-0018（存储值即原生值）、ADR-0032（Vocab<N> 分类值——值编码部分）、ADR-0057（动态段块表）、ADR-0060（条目头字节与 codec crate）、ADR-0092（声明载荷是类型化列）、ADR-0093（值编码 v2 合并 acc 文档）；`docs/internals/dynamic-segment.md`（退役存根）、`MODELING.md` 的值编码小节、`okm-value` 的模块文档（`value.rs`、`segment.rs`、`varint.rs`、包装）。键/面/查询类 ADR 留在 okm。okm-value 的值词汇变成 acc 代码（okm-value 重导出 acc 或溶解进 okm 的消费层）——记在本 ADR 名下。
 
 ### 6. 迁移与待确认点
 
-一次破坏性落地，`VERSION` 9 → 10：吸收 PLAN Phase 9/10（ADR-0012/0013 保留下来的规则已含在上面，其余布局被替换）。schema 字节变（新 kind 与参数，okm 类型变成类型化 kind 而不是 `Bytes` 格），每份文档布局变（上面的区域），每个通用值变（头字节），所有消费方重生成 golden：okm v2（文档编解码、类型映射、元数据 schema）、fluxen/reflux（目前在 v8——直接从 v8 跳到 v10）、acc-wasm 及 Node golden、`bindings/acc-py`。声明层 `AccWire` 不变。
+一次破坏性落地，`VERSION` 9 → 10：吸收 PLAN Phase 9/10（ADR-0012/0013 保留的规则已含在上面）；术语变化（`varint` → `vint`、`Dynamic` → `variant`、`collection`）在同一批提交里落到代码与文档。schema 字节变（新 kind/参数，okm 类型变成类型化 kind 而不是 `Bytes`），文档布局变（上面的区域），variant 值变（头字节、vint 整数、逐条目 map 键），所有消费方重生成 golden：okm v2、fluxen/reflux（目前在 v8 → 直接跳 v10）、acc-wasm + Node golden、`bindings/acc-py`。`AccWire` 声明层不动。
 
 开工前要确认的点：
 
-1. 类型表与包装：§1 的 kind（含 `f32`、`uuid4`/`uuid7`、`vocab<W>`、`quant<P>`、`offset(base)`、`reverse<T>`、`varint<W>`、作为 okm `Vector<T>` 的 `list<T>`），以及去掉 ZigZag。
-2. 所有定宽数与浮点用大端；动态整数用无宽度极简大端（okm 的动态线上）而不是前缀 varint。
-3. 区域顺序 `定宽 | 位图 | 可选定宽 | var_len? | 变长格 | dynamic`；`var_len` 只在有在场的 dynamic 区之前出现；不要尾部目录。
-4. 每 struct 一个 `dynamic` 字段，永远在最后；根 `dynamic` 没有区域。
-5. schema 嵌入点严格按 §4 的三处（含 `schema` 字段 kind）。
-6. 与 okm/fluxen/reflux/wasm/py 切换同批的单一 `VERSION` 10 落地。
+1. 术语：`vint`、`variant`、`struct`、`collection`；`dynamic` 只作形容词。
+2. §1 的类型/包装，全部大端；`variant` 整数 = vint，有符号 variant 用 ZigZag 压 vint——或者 ZigZag 全去掉、另定有符号 variant 规则。
+3. 文档布局：`定宽 | flags 字节 | 位图? | 可选定宽 | 根 variant 段 | 变长格`；无逐区长度、无 `var_len`、无尾目录；根 variant 在变长格之前；flags 位是 optional/variable/variant-present，只有灵活 schema 才有 flags 字节。
+4. 字段级 `variant` 字段是普通自定界变长格；开放半另有一个根级 variant 段；每 struct 一个开放半。
+5. schema 只在类型化 collection（`[schema|ref][array|map][数据区]`）和带外嵌入；没有 `schema` 字段 kind。
+6. §5 的 okm 搬运清单，以及单一 `VERSION` 10 与全部下游切换一同落地。
