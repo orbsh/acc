@@ -1,0 +1,37 @@
+# 0015 — 容器载荷长度与 Rust 类型直接 typed 编码
+
+> **语言：** [English](0015-container-lengths-and-direct-rust-encoding.md)（主版本） · 中文
+
+**状态：** Accepted（2026-12-22）——已落地于 `crates/acc/src/typed.rs`（`TypedCell`、`TypedDocument`、`encode_typed_bytes`、`decode_typed_bytes`、`encode_typed_document_cell`、`decode_typed_document_cell`）、`crates/acc/src/lib.rs`（`Writer::reserve_payload_len` / `finish_payload_len`）与 `crates/acc_derive`（`AccTyped`）；测试见 `crates/acc/tests/typed_derive.rs`。wire 格式不变：ADR-0013 拥有 variant 头，ADR-0014 拥有文档布局与 typed `payload_len` 格；本记录拥有编码策略以及建立在其上的 Rust 类型直接编码器。
+
+## 背景
+
+v9 的容器存元素个数（count）。v10 只存一个字节长度（typed `list` / `map` / 嵌套 `struct` 的 `payload_len` vint，variant 数组/map 则是头字节里的长度）。长度让复合值可以 O(1) 跳过和边界校验：读前缀、越过载荷，不解码子元素。对变长元素，count 做不到这一点；对定宽元素，count 可以从字节长度反推（`payload_len / width`）。
+
+写侧因此有顺序代价：长度必须在载荷之前，编码器不能先写元素再结束容器，除非事先知道长度，或者预留空间后回填。主序列化路径是 Rust 值到 acc 值的映射，JSON 只是边界/交换路径，不是驱动场景。下面先比较各方案，再给出实现选择。
+
+## 决策
+
+1. **只保留 `payload_len` 一个定界字段，不再存 count。** 容器带自己的编码字节长度，不再同时带元素个数。count 需要每个容器多一个 vint，重复同一事实（两个字段可能互相矛盾），而且写的时候长度仍然必须先知道，编码收益为零。定宽 list 的个数是 `payload_len / width`；变长 list/map 的个数只能通过走载荷求出，这和不存长度只存 count、无法跳过时的情况一样。
+2. **Rust 类型直接 typed 编码器采用一字节乐观回填。** `Writer` 先为 `payload_len` 预留一个占位字节，子节点直接写进目标缓冲，随后原地填 vint。`payload_len < 128` 时直接覆盖占位字节；更宽时在占位处插入差额字节，把该容器的载荷整体右移一次（`copy_within`）。不需要逐容器临时缓冲，也不需要第二遍 sizing。实现为 `Writer::reserve_payload_len` / `Writer::finish_payload_len`，供生成的 typed cell 使用。
+3. **`AccTyped` derive 从 Rust 字段直接生成 v10 typed 布局。** derive 生成 `TypedDocument`（根 struct 文档：`fixed | flags | bitmap | optional fixed | variable cells`，无外层帧）和 `TypedCell`（同一 struct 作为嵌套 `[payload_len][document]` cell），以及返回等价 `Spec::Struct` 的 `typed_spec()`。编码直接读 Rust 字段，不构造 `serde_json::Value` 或 `acc::Value` 树。支持的字段映射：`bool` → `Bool`；`u8`/`u16`/`u32`/`u64` → `U8`/`U16`/`U32`/`U64`；`i8`/`i16`/`i32`/`i64` → `I8`/`I16`/`I32`/`I64`；`f32`/`f64` → `F32`/`F64`；`String` → `Str`；`Vec<T>` → `List<T>`；`BTreeMap<String, V>` → `Map<V>`；`Option<T>` 字段 → optional 字段；嵌套的 `AccTyped` struct → 嵌套 struct cell；`acc::Value` → `Variant`。固定宽度 cell 直接写原始字节，变长 cell 自定界，list/map/struct cell 使用上面的乐观回填。`Option<T>` 目前只表示字段级可选；derive 暂不支持 unnamed struct 和泛型类型。
+4. **schema/native 与 JSON 边界路径继续用 sizing pass。** `encode_cell` / `encode_document` 与 variant 编码器仍在写之前算长度，因为它们处理的是 `acc::Value` 或 `serde_json::Value` 树，树节点上没有编码尺寸缓存。对这些路径，单遍缓存长度的计划是合适的后续优化；当前实现可能在各级父节点重复计算子节点长度。
+5. **JSON 不是主路径，不优化。** **批注：JSON 不是主路径，不优化。** `serde_json::Value` 和 JSON 文本保留为交换边界：直接 JSON-to-acc 路径与边界转换测试保持正确且足够快，但不计划做 schema 感知的 JSON 文本解析器、不绕过 `serde_json`、也不做更多 JSON 特有的尺寸计算优化。后续序列化性能工作放在 Rust typed 路径和 value 树尺寸计划上，不放在 JSON 摄入上。
+
+## 考虑过的替代方案
+
+- **只存 count（v9）。** 每容器一个 vint，写时单遍；解码可按 count 预分配。但失去变长元素的 O(1) 跳过/随机访问，因为到容器末尾必须解码或跳过每个元素。v10 需要存储/访问能力，故否决；定宽元素的 count 本来也可从 `payload_len` 反推。
+- **同时存 `payload_len` 和 `count`。** 写之前仍然必须知道长度，所以第二个字段并不能消除 sizing 或回填；每个 list/map/array 至少多一字节，而且两个值可能不一致，需要交叉校验规则和额外畸形输入类。唯一收益是解码时精确 `Vec::with_capacity` 提示，不值得在 wire 里放冗余字段。否决。
+- **逐容器临时缓冲再拼接。** 正确且简单，但每个容器（第一版 v10 甚至每个标量）都分配并拷贝一次，嵌套容器每层都需要缓冲。只有看不到整棵树的流式写者，或错误时必须不污染输出（原子性）才值得。否决作为常规编码路径。
+- **整条消息先写临时缓冲再复制一次。** 省掉逐容器分配，但容器内嵌长度仍需在缓冲里通过 sizing 或回填解决；只是额外多一次分配和一次整消息拷贝，对嵌套长度问题没有帮助。只适合输出端不是可回溯 `Vec` 或错误路径不能触碰输出的场景。否决作为通用策略。
+- **所有地方都用 sizing pass。** 不移动载荷，字节只写一遍；大字符串/bytes 的长度计算是 O(1)，适合大载荷。代价是值树的第二遍遍历，而且没有缓存长度计划时会按层重复计算子长度。保留给 value 树/JSON 编码器；不作为 Rust 直接编码器默认，因为小行和小容器会多一次可避免的遍历。
+- **schema 感知的 JSON 文本解析器，在解析时记录尺寸。** 可以跳过 `serde_json::Value`，在解析这一趟自底向上算长度，但只在 JSON 文本是主要输入时才有收益。主路径是 Rust 值，故按上面的 JSON 批注推迟。当前否决。
+- **Rust 对象先转 `acc::Value` / `serde_json::Value`，再复用现有 schema 编码器。** 这多出中间树和 sizing pass（本工作之前测过 native/typed 单行有额外开销）；derive 直接写同样的 wire 字节，不需要中间分配。否决作为 typed 序列化路径。
+
+## 后果
+
+- wire 兼容：`AccTyped` 编码与针对生成 schema 的 `encode_with_spec` 逐字节一致（测试覆盖固定字段、可选固定/变长字段、嵌套 struct、list、map，以及超过 127 字节、触发扩宽移位的载荷）。同一批字节上 `decode_typed_bytes` 与 `decode_with_spec` 结果一致。
+- `AccWire` 声明层不受影响，继续使用基于 count 的声明布局；它没有 `payload_len` 成本，保持 v9 的性能。`AccTyped` 是 Rust 类型可选的 v10 typed 布局。
+- 回填代价：小载荷只覆盖单字节占位，不拷贝；大于等于 128 字节的载荷会原地移动一次该容器的载荷；多层嵌套且每层前缀都扩宽时，内层字节可能每层祖先都移动一次。若某类负载被巨大的嵌套容器主导，下一步可对这些形状退回单遍缓存长度计划；逐容器临时缓冲仍不作为通用路径。
+- 解码性能：变长容器没有精确元素个数，`Vec`/`BTreeMap` 只能按 payload 长度启发式或动态扩容；换取有界 sub-reader 和 O(1) 跳过。常数量级的取舍，不是算法复杂度变化。
+- API 限制：`AccTyped` 只支持命名 struct，暂不支持泛型；`Option<T>` 表示字段可选而非独立 cell 类型；map key 目前是内联字符串（直接 typed 路径暂无 vocabulary scope）；`Dyn` 除 `acc::Value` 外尚未映射。`TypedDocument`/`TypedCell` 公开，手写实现可复用相同的回填辅助函数。

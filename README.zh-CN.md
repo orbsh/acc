@@ -11,6 +11,7 @@ schema 不是外部 IDL，也不是第二种线格式：它是带 tag 0（`TAG_S
 ## 层次
 
 - **声明值（declared values）**：闭合类型按 schema 编码字段：可选字段用 presence 位图，位置化的值按声明顺序写入，没有字段名、没有类型字节、没有帧长度。`AccWire` 为 Rust 类型生成编解码（v10 值模型不动这一层）。
+- **Rust 直接 typed 值**：`AccTyped` 直接从 Rust 字段生成 v10 struct 文档布局（`TypedDocument` / `TypedCell`），对 `payload_len` 使用一字节乐观回填，不经过 JSON 或 `acc::Value` 树；旧的 `AccWire` 声明层保持不变。
 - **variant 层**：任意自描述值（null、bool、uint、int、f64、string、bytes、array、保序 map）带一个头字节 `payload_len << 4 | type`（载荷 0..14 内联，15 = 转义 vint），然后是负载；容器由长度定界、无 count，每个值都能只靠头字节跳过。这是无 schema 的逃生口。正常路径用原生 `acc::Value` 树（`encode_value_with_spec`/`decode_value_with_spec`）；`serde_json` 形态和 base64 只作为交换边界。
 - **struct 文档**：schema 驱动的记录：一串按固定顺序排列的区域（`定宽 | flags | 存在位图 | 可选定宽 | 根 variant 段 | 变长格`），格无 tag、定宽格无长度、变长格自定界。开放根半是一个 variant 值。
 - **Records**：variant 层里的同构记录数组：字段名写一次，然后每行一个 variant 值列表。自描述，不需要外部 schema。
@@ -44,7 +45,7 @@ JSON 边界约定：超出 JSON 精确 f64 整数范围（±(2^53 - 1)）的整�
 
 - `crates/acc`：编解码器本体：帧、声明值 trait（`Encode`、`Decode`、`Fields`、`Schema`）、通用值层、`Records`、typed records、词表、随机顶层字段访问（`access.rs`）和 JSON Schema 互换。
 - `crates/acc-wasm`：面向自描述层（通用值 + `TypedRecords`）的通用 wasm 解码器，带 JS 加载器、Node 测试和入库的 `acc_wasm.wasm`。
-- `crates/acc_derive`：`AccWire` 派生，为 Rust 类型生成 `Encode`、`Decode`、`Fields` 和 `Schema`。
+- `crates/acc_derive`：`AccWire` 派生，为 Rust 类型生成 `Encode`、`Decode`、`Fields` 和 `Schema`；`AccTyped` 派生，生成 v10 typed 布局的 `TypedDocument` / `TypedCell`。
 
 ## 使用方
 

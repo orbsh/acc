@@ -89,4 +89,5 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 
 ## Landed outside the phases
 
+- [x] Direct Rust typed encoding: `AccTyped` derive, `TypedCell` / `TypedDocument`, optimistic one-byte `payload_len` backfill (ADR-0015).
 - [x] `crates/acc-wasm` — generic wasm decoder (generic values, typed record batches), JS loader, Node test, committed wasm (ADR-0005); acc-wasm is its own standalone crate built with `--target wasm32-unknown-unknown`.

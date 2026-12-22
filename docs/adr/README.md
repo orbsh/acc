@@ -16,6 +16,7 @@
 - [0012 — A map key carries its own form: vocabulary id or inline string](0012-per-entry-map-key-form.md)
 - [0013 — The generic value head carries the payload length](0013-generic-value-head-carries-length.md)
 - [0014 — Storage-first value model: okm's types in one document layout](0014-storage-first-value-model.md)
+- [0015 — Container payload lengths and direct Rust typed encoding](0015-container-lengths-and-direct-rust-encoding.md)
 
 ## Moved from okm (value/encoding decisions)
 
