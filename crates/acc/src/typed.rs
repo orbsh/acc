@@ -7,15 +7,16 @@
 //! kind byte and data area (`TypedRecords` is the array case over a struct schema).
 
 use serde_json::{Map, Number, Value as JsonValue};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::schema_vocab::{SchemaVocab, SchemaVocabs};
 use super::value::Value;
 use super::{
     Decode, Encode, Error, JSON_SAFE_INT_MAX, MAX_DEPTH, Reader, TAG_SCHEMA, Vocab, VocabId,
-    Vocabs, Writer, decode_map_key, decode_variant, encode_map_key, encode_variant, json_i64,
-    json_to_variant_value, json_u64, json_u128, parse_json_f64, parse_json_i64, parse_json_u64,
-    parse_json_u128, skip_variant, variant_value_to_json,
+    Vocabs, Writer, decode_map_key, decode_variant, encode_map_key, encode_variant,
+    encode_variant_map_pairs, json_i64, json_to_variant_value, json_u64, json_u128, map_key_len,
+    parse_json_f64, parse_json_i64, parse_json_u64, parse_json_u128, skip_variant,
+    variant_head_len, variant_total_len, variant_value_to_json, varint_len,
 };
 
 pub(crate) const KIND_NULL: u8 = 0;
@@ -598,10 +599,7 @@ fn write_spec(
             write_spec(inner, false, w, depth + 1, schemas, true)
         }
         Spec::Struct { fields, open } => {
-            validate_struct(fields, *open)?;
-            if depth == 1 {
-                validate_spec_at(spec, depth)?;
-            }
+            let _ = open;
             w.put_usize(fields.len());
             w.put_u8(u8::from(*open));
             for f in fields {
@@ -1014,6 +1012,243 @@ pub(crate) fn decode_fixed_cell(spec: &Spec, r: &mut Reader<'_>) -> Result<Value
     }
 }
 
+struct DocumentShape {
+    optional_count: usize,
+    present_bits: u64,
+    has_optional_present: bool,
+    has_variable: bool,
+    open_present: bool,
+    flexible: bool,
+}
+
+fn check_unique_pairs_with(pairs: &[(String, Value)], what: &str) -> Result<(), Error> {
+    if pairs.len() <= 16 {
+        for i in 0..pairs.len() {
+            for j in 0..i {
+                if pairs[i].0 == pairs[j].0 {
+                    return Err(Error::Value(format!("{what} {:?}", pairs[i].0)));
+                }
+            }
+        }
+    } else {
+        let mut seen = HashSet::with_capacity(pairs.len());
+        for (k, _) in pairs {
+            if !seen.insert(k.as_str()) {
+                return Err(Error::Value(format!("{what} {k:?}")));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn document_shape(
+    fields: &[Field],
+    open: bool,
+    pairs: &[(String, Value)],
+) -> Result<DocumentShape, Error> {
+    check_unique_pairs_with(pairs, "duplicate field")?;
+    for (k, _) in pairs {
+        if !open && !fields.iter().any(|f| f.name == *k) {
+            return Err(Error::Value(format!("unknown field {k:?}")));
+        }
+    }
+    for f in fields {
+        if !f.optional && !pairs.iter().any(|(k, _)| k == &f.name) {
+            return Err(Error::Value(format!("missing required field {:?}", f.name)));
+        }
+    }
+    let optional_count = fields.iter().filter(|f| f.optional).count();
+    let mut present_bits = 0u64;
+    let mut opt_bit = 0usize;
+    for f in fields {
+        if f.optional {
+            if pairs.iter().any(|(k, _)| k == &f.name) {
+                present_bits |= 1u64 << opt_bit;
+            }
+            opt_bit += 1;
+        }
+    }
+    let has_optional_present = present_bits != 0;
+    let mut has_variable = false;
+    let mut opt_bit = 0usize;
+    for f in fields {
+        let present = if f.optional {
+            let p = (present_bits & (1u64 << opt_bit)) != 0;
+            opt_bit += 1;
+            p
+        } else {
+            true
+        };
+        if present && is_variable(&f.ty) {
+            has_variable = true;
+            break;
+        }
+    }
+    let open_present = open
+        && pairs
+            .iter()
+            .any(|(k, _)| !fields.iter().any(|f| f.name == *k));
+    let flexible = optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
+    Ok(DocumentShape {
+        optional_count,
+        present_bits,
+        has_optional_present,
+        has_variable,
+        open_present,
+        flexible,
+    })
+}
+
+fn document_payload_len(
+    fields: &[Field],
+    open: bool,
+    value: &Value,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<usize, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "document: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    let Value::Map(pairs) = value else {
+        return Err(native_type_error("an object for a struct", value));
+    };
+    let shape = document_shape(fields, open, pairs)?;
+    let mut len = 0usize;
+    for f in fields {
+        if !f.optional
+            && let Some(width) = fixed_width(&f.ty)
+        {
+            len += width;
+        }
+    }
+    if !shape.flexible {
+        return Ok(len);
+    }
+    len += 1; // flags byte
+    if shape.has_optional_present {
+        len += shape.optional_count.div_ceil(8);
+    }
+    let mut opt_bit = 0usize;
+    for f in fields {
+        if f.optional {
+            let bit = opt_bit;
+            opt_bit += 1;
+            if (shape.present_bits & (1u64 << bit)) != 0
+                && !is_variable(&f.ty)
+                && let Some(width) = fixed_width(&f.ty)
+            {
+                len += width;
+            }
+        }
+    }
+    if shape.open_present {
+        let mut open_len = 0usize;
+        for (k, v) in pairs
+            .iter()
+            .filter(|(k, _)| !fields.iter().any(|f| f.name == *k))
+        {
+            open_len += map_key_len(k, vocab);
+            open_len += variant_total_len(v, depth + 1, vocab)?;
+        }
+        len += variant_head_len(open_len) + open_len;
+    }
+    let mut opt_bit = 0usize;
+    for f in fields {
+        let present = if f.optional {
+            let p = (shape.present_bits & (1u64 << opt_bit)) != 0;
+            opt_bit += 1;
+            p
+        } else {
+            true
+        };
+        if present && is_variable(&f.ty) {
+            let v = pairs
+                .iter()
+                .find(|(k, _)| k == &f.name)
+                .map(|(_, v)| v)
+                .ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
+            len += encoded_cell_len(&f.ty, v, depth + 1, vocab)?;
+        }
+    }
+    Ok(len)
+}
+
+fn encoded_cell_len(
+    spec: &Spec,
+    value: &Value,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<usize, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!("nesting exceeds {MAX_DEPTH}")));
+    }
+    if let Some(width) = fixed_width(spec) {
+        return Ok(width);
+    }
+    let payload_len = match spec {
+        Spec::Str => match value {
+            Value::Str(s) => s.len(),
+            other => return Err(native_type_error("a string", other)),
+        },
+        Spec::Bytes => match value {
+            Value::Bytes(b) => b.len(),
+            other => return Err(native_type_error("bytes", other)),
+        },
+        Spec::Vint(width) => match value {
+            Value::Uint(u) => {
+                let bits = (*width as u32) * 8;
+                if bits < 64 && *u >= (1u64 << bits) {
+                    return Err(Error::Value(format!("vint<{width}> out of range")));
+                }
+                return Ok(super::varint_len(*u));
+            }
+            other => return Err(native_type_error("unsigned integer", other)),
+        },
+        Spec::List(inner) => match value {
+            Value::List(items) => {
+                if let Some(width) = fixed_width(inner) {
+                    if width == 0 {
+                        return Err(Error::Value(
+                            "list<null> has no per-element width to count elements".into(),
+                        ));
+                    }
+                    items.len() * width
+                } else {
+                    let mut p = 0usize;
+                    for item in items {
+                        p += encoded_cell_len(inner, item, depth + 1, vocab)?;
+                    }
+                    p
+                }
+            }
+            other => return Err(native_type_error("an array", other)),
+        },
+        Spec::Map(inner) => match value {
+            Value::Map(pairs) => {
+                let mut p = 0usize;
+                for (k, v) in pairs {
+                    p += map_key_len(k, vocab);
+                    p += encoded_cell_len(inner, v, depth + 1, vocab)?;
+                }
+                p
+            }
+            other => return Err(native_type_error("an object", other)),
+        },
+        Spec::Struct { fields, open } => {
+            return Ok({
+                let n = document_payload_len(fields, *open, value, depth + 1, vocab)?;
+                varint_len(n as u64) + n
+            });
+        }
+        Spec::Variant => return variant_total_len(value, depth, vocab),
+        _ => return Err(Error::Value("schema: not a variable-width kind".into())),
+    };
+    let len = varint_len(payload_len as u64) + payload_len;
+    Ok(len)
+}
+
 /// Encode one cell as it appears in a document field, list element or map value: fixed kinds
 /// write raw bytes; variable kinds write their self-delimiting cell bytes.
 pub(crate) fn encode_cell(
@@ -1059,50 +1294,55 @@ pub(crate) fn encode_cell(
         },
         Spec::List(inner) => match value {
             Value::List(items) => {
-                let mut p = Writer::new();
-                if let Some(width) = fixed_width(inner) {
+                let payload_len = if let Some(width) = fixed_width(inner) {
                     if width == 0 {
                         return Err(Error::Value(
                             "list<null> has no per-element width to count elements".into(),
                         ));
                     }
+                    items.len() * width
+                } else {
+                    let mut p = 0usize;
                     for item in items {
-                        encode_fixed_cell(inner, item, &mut p)?;
+                        p += encoded_cell_len(inner, item, depth + 1, vocab)?;
+                    }
+                    p
+                };
+                w.put_usize(payload_len);
+                if let Some(_width) = fixed_width(inner) {
+                    for item in items {
+                        encode_fixed_cell(inner, item, w)?;
                     }
                 } else {
                     for item in items {
-                        encode_cell(inner, item, &mut p, depth + 1, vocab)?;
+                        encode_cell(inner, item, w, depth + 1, vocab)?;
                     }
                 }
-                w.put_usize(p.as_slice().len());
-                w.put_raw(p.as_slice());
                 Ok(())
             }
             other => Err(native_type_error("an array", other)),
         },
         Spec::Map(inner) => match value {
             Value::Map(pairs) => {
-                let mut seen = BTreeSet::new();
-                let mut p = Writer::new();
+                check_unique_pairs_with(pairs, "duplicate map key")?;
+                let mut payload_len = 0usize;
                 for (k, v) in pairs {
-                    if !seen.insert(k.as_str()) {
-                        return Err(Error::Value(format!("duplicate map key {k:?}")));
-                    }
-                    encode_map_key(k, &mut p, vocab);
-                    encode_cell(inner, v, &mut p, depth + 1, vocab)?;
+                    payload_len += map_key_len(k, vocab);
+                    payload_len += encoded_cell_len(inner, v, depth + 1, vocab)?;
                 }
-                w.put_usize(p.as_slice().len());
-                w.put_raw(p.as_slice());
+                w.put_usize(payload_len);
+                for (k, v) in pairs {
+                    encode_map_key(k, w, vocab);
+                    encode_cell(inner, v, w, depth + 1, vocab)?;
+                }
                 Ok(())
             }
             other => Err(native_type_error("an object", other)),
         },
         Spec::Struct { fields, open } => {
-            let mut p = Writer::new();
-            encode_document(fields, *open, value, &mut p, depth + 1, vocab)?;
-            w.put_usize(p.as_slice().len());
-            w.put_raw(p.as_slice());
-            Ok(())
+            let doc_len = document_payload_len(fields, *open, value, depth + 1, vocab)?;
+            w.put_usize(doc_len);
+            encode_document(fields, *open, value, w, depth + 1, vocab)
         }
         Spec::Variant => encode_variant(value, w, depth, vocab),
         _ => Err(Error::Value("schema: not a variable-width kind".into())),
@@ -1174,15 +1414,12 @@ pub(crate) fn decode_cell(
             let payload = r.get_slice(len)?;
             let mut pr = Reader::new(payload);
             let mut pairs = Vec::new();
-            let mut seen = BTreeSet::new();
             while pr.remaining() > 0 {
                 let key = decode_map_key(&mut pr, vocab)?;
-                if !seen.insert(key.clone()) {
-                    return Err(Error::Value(format!("duplicate map key {key:?}")));
-                }
                 let val = decode_cell(inner, &mut pr, depth + 1, vocab)?;
                 pairs.push((key, val));
             }
+            check_unique_pairs_with(&pairs, "duplicate map key")?;
             pr.finish()?;
             Ok(Value::Map(pairs))
         }
@@ -1237,55 +1474,15 @@ pub(crate) fn encode_document(
             "document: nesting exceeds {MAX_DEPTH}"
         )));
     }
-    validate_struct(fields, open)?;
     let Value::Map(pairs) = value else {
         return Err(native_type_error("an object for a struct", value));
     };
-    let mut seen = BTreeSet::new();
-    for (k, _) in pairs {
-        if !seen.insert(k.as_str()) {
-            return Err(Error::Value(format!("duplicate field {k:?}")));
-        }
-        if !fields.iter().any(|f| f.name == *k) && !open {
-            return Err(Error::Value(format!("unknown field {k:?}")));
-        }
-    }
-    for f in fields {
-        if !f.optional && !seen.contains(f.name.as_str()) {
-            return Err(Error::Value(format!("missing required field {:?}", f.name)));
-        }
-    }
-    let optional_count = fields.iter().filter(|f| f.optional).count();
-    let mut present_bits = 0u64;
-    let mut opt_bit = 0usize;
-    for f in fields {
-        if f.optional {
-            if pairs.iter().any(|(k, _)| k == &f.name) {
-                present_bits |= 1u64 << opt_bit;
-            }
-            opt_bit += 1;
-        }
-    }
-    let has_optional_present = present_bits != 0;
-    let has_variable = fields.iter().enumerate().any(|(i, f)| {
-        if !is_variable(&f.ty) {
-            return false;
-        }
-        if !f.optional {
-            return true;
-        }
-        let bit = fields[..i].iter().filter(|x| x.optional).count();
-        (present_bits & (1u64 << bit)) != 0
-    });
-    let mut open_pairs: Vec<(String, Value)> = Vec::new();
-    if open {
-        for (k, v) in pairs {
-            if !fields.iter().any(|f| f.name == *k) {
-                open_pairs.push((k.clone(), v.clone()));
-            }
-        }
-    }
-    let flexible = optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
+    let shape = document_shape(fields, open, pairs)?;
+    let optional_count = shape.optional_count;
+    let present_bits = shape.present_bits;
+    let has_optional_present = shape.has_optional_present;
+    let has_variable = shape.has_variable;
+    let flexible = shape.flexible;
     // Fixed required section first.
     for f in fields {
         if !f.optional && fixed_width(&f.ty).is_some() {
@@ -1300,7 +1497,7 @@ pub(crate) fn encode_document(
     if !flexible {
         return Ok(());
     }
-    let open_present = open && !open_pairs.is_empty();
+    let open_present = shape.open_present;
     let flags = u8::from(has_optional_present)
         | (u8::from(has_variable) << 1)
         | (u8::from(open_present) << 2);
@@ -1327,7 +1524,12 @@ pub(crate) fn encode_document(
         encode_fixed_cell(&f.ty, v, w)?;
     }
     if open_present {
-        encode_variant(&Value::Map(open_pairs), w, depth + 1, vocab)?;
+        let open_refs: Vec<(&str, &Value)> = pairs
+            .iter()
+            .filter(|(k, _)| !fields.iter().any(|f| f.name == *k))
+            .map(|(k, v)| (k.as_str(), v))
+            .collect();
+        encode_variant_map_pairs(&open_refs, w, depth + 1, vocab)?;
     }
     // Variable cells, declaration order.
     let mut opt_bit = 0usize;
@@ -1364,7 +1566,7 @@ pub(crate) fn decode_document(
             "document: nesting exceeds {MAX_DEPTH}"
         )));
     }
-    validate_struct(fields, open)?;
+    let _ = (fields, open);
     let optional_count = fields.iter().filter(|f| f.optional).count();
     let flexible = optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
     let mut values: Vec<Option<Value>> = vec![None; fields.len()];
@@ -1452,21 +1654,15 @@ pub(crate) fn decode_document(
         }
     }
     let mut out = Vec::with_capacity(fields.len() + open_pairs.len());
-    let mut seen = BTreeSet::new();
     for (i, f) in fields.iter().enumerate() {
         if let Some(v) = values[i].take() {
-            if !seen.insert(f.name.clone()) {
-                return Err(Error::Value(format!("duplicate field {:?}", f.name)));
-            }
             out.push((f.name.clone(), v));
         }
     }
     for (k, v) in open_pairs {
-        if !seen.insert(k.clone()) {
-            return Err(Error::Value(format!("duplicate open field {k:?}")));
-        }
         out.push((k, v));
     }
+    check_unique_pairs_with(&out, "duplicate field")?;
     Ok(Value::Map(out))
 }
 
@@ -1940,18 +2136,13 @@ impl TypedRecords {
         schema_writer(w)?;
         w.put_u8(CONTAINER_ARRAY);
         let mut elements = Writer::new();
+        let row_spec = Spec::Struct {
+            fields: fields.to_vec(),
+            open,
+        };
         for row in &self.rows {
             let native = json_to_native_spec(&self.schema, row)?;
-            encode_cell(
-                &Spec::Struct {
-                    fields: fields.to_vec(),
-                    open,
-                },
-                &native,
-                &mut elements,
-                1,
-                vocab,
-            )?;
+            encode_cell(&row_spec, &native, &mut elements, 1, vocab)?;
         }
         w.put_usize(elements.as_slice().len());
         w.put_raw(elements.as_slice());

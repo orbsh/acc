@@ -41,7 +41,7 @@
 )]
 
 use serde_json::{Map, Number, Value as JsonValue};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 mod access;
@@ -122,6 +122,25 @@ fn varint_width(v: u64) -> usize {
     }
 }
 
+/// Width in bytes of the prefix-monotonic encoding of `v` (1..=9).
+pub(crate) fn varint_len(v: u64) -> usize {
+    varint_width(v)
+}
+
+/// Zigzag mapping for variant signed integers.
+pub(crate) fn zigzag(v: i64) -> u64 {
+    ((v << 1) ^ (v >> 63)) as u64
+}
+
+/// Bytes spent on a variant head carrying a payload of `payload_len` bytes.
+pub(crate) fn variant_head_len(payload_len: usize) -> usize {
+    if payload_len < 15 {
+        1
+    } else {
+        1 + varint_len(payload_len as u64)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Writer {
     buf: Vec<u8>,
@@ -172,8 +191,7 @@ impl Writer {
 
     /// Zigzag: 0→0, −1→1, 1→2, −2→3, … so small magnitudes take one byte either way.
     pub fn put_zigzag(&mut self, v: i64) {
-        let z = ((v << 1) ^ (v >> 63)) as u64;
-        self.put_varint(z);
+        self.put_varint(zigzag(v));
     }
 
     pub fn put_str(&mut self, s: &str) {
@@ -667,6 +685,38 @@ fn encode_map_key(name: &str, w: &mut Writer, vocab: Option<&Vocab>) {
     }
 }
 
+/// Bytes spent on one map entry key in the per-entry key grammar.
+pub(crate) fn map_key_len(name: &str, vocab: Option<&Vocab>) -> usize {
+    if let Some(id) = vocab.and_then(|v| v.id_of(name)) {
+        varint_len(id)
+    } else {
+        1 + varint_len(name.len() as u64) + name.len()
+    }
+}
+
+fn ensure_unique_variant_pairs(pairs: &[(String, Value)]) -> Result<(), Error> {
+    if pairs.len() <= 16 {
+        for i in 0..pairs.len() {
+            for j in 0..i {
+                if pairs[i].0 == pairs[j].0 {
+                    return Err(Error::Value(format!(
+                        "variant: duplicate map key {:?}",
+                        pairs[i].0
+                    )));
+                }
+            }
+        }
+    } else {
+        let mut seen = HashSet::with_capacity(pairs.len());
+        for (k, _) in pairs {
+            if !seen.insert(k.as_str()) {
+                return Err(Error::Value(format!("variant: duplicate map key {k:?}")));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn decode_map_key(r: &mut Reader<'_>, vocab: Option<&Vocab>) -> Result<String, Error> {
     let key = r.get_varint()?;
     if key == 0 {
@@ -681,13 +731,98 @@ pub(crate) fn decode_map_key(r: &mut Reader<'_>, vocab: Option<&Vocab>) -> Resul
     }
 }
 
-fn write_variant_payload(w: &mut Writer, ty: u8, payload: &[u8]) {
-    w.put_variant_head(ty, payload.len());
-    w.put_raw(payload);
+fn variant_payload_len(v: &Value, depth: usize, vocab: Option<&Vocab>) -> Result<usize, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "variant: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    Ok(match v {
+        Value::Null => 0,
+        Value::Bool(_) => 1,
+        Value::Uint(u) => varint_len(*u),
+        Value::Int(i) => varint_len(zigzag(*i)),
+        Value::Float(f) => {
+            if !f.is_finite() {
+                return Err(Error::Value("variant: non-finite float".into()));
+            }
+            8
+        }
+        Value::Str(s) => s.len(),
+        Value::Bytes(b) => b.len(),
+        Value::List(items) => {
+            let mut len = 0usize;
+            for item in items {
+                len += variant_total_len(item, depth + 1, vocab)?;
+            }
+            len
+        }
+        Value::Map(pairs) => {
+            let mut len = 0usize;
+            for (k, val) in pairs {
+                len += map_key_len(k, vocab);
+                len += variant_total_len(val, depth + 1, vocab)?;
+            }
+            len
+        }
+    })
+}
+
+/// Total encoded bytes of one variant value (head plus payload).
+pub(crate) fn variant_total_len(
+    v: &Value,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<usize, Error> {
+    let payload = variant_payload_len(v, depth, vocab)?;
+    Ok(variant_head_len(payload) + payload)
+}
+
+/// Total encoded bytes of a variant map over borrowed entries (the open-root segment).
+pub(crate) fn variant_map_pairs_total_len(
+    pairs: &[(&str, &Value)],
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<usize, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "variant: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    let mut payload = 0usize;
+    for (k, val) in pairs {
+        payload += map_key_len(k, vocab);
+        payload += variant_total_len(val, depth + 1, vocab)?;
+    }
+    Ok(variant_head_len(payload) + payload)
+}
+
+/// Encode a variant map over borrowed entries directly (no intermediate `Value::Map` clone).
+pub(crate) fn encode_variant_map_pairs(
+    pairs: &[(&str, &Value)],
+    w: &mut Writer,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "variant: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    let payload = variant_map_pairs_total_len(pairs, depth, vocab)?;
+    let payload = payload - variant_head_len(payload);
+    w.put_variant_head(V_MAP, payload);
+    for (k, val) in pairs {
+        encode_map_key(k, w, vocab);
+        encode_variant(val, w, depth + 1, vocab)?;
+    }
+    Ok(())
 }
 
 /// Encode one native value into the self-describing variant layer (ADR-0013/0014):
 /// `head = len << 4 | type`, escape `0xF0 | type` + vint len for payloads of 15+ bytes.
+/// A sizing pass computes the payload length so the payload is written straight into `w`
+/// (no per-value temporary buffer or copy).
 pub(crate) fn encode_variant(
     v: &Value,
     w: &mut Writer,
@@ -705,57 +840,62 @@ pub(crate) fn encode_variant(
             Ok(())
         }
         Value::Bool(b) => {
-            write_variant_payload(w, V_BOOL, &[u8::from(*b)]);
+            w.put_variant_head(V_BOOL, 1);
+            w.put_u8(u8::from(*b));
             Ok(())
         }
         Value::Uint(u) => {
-            let mut p = Writer::new();
-            p.put_varint(*u);
-            write_variant_payload(w, V_UINT, p.as_slice());
+            w.put_variant_head(V_UINT, varint_len(*u));
+            w.put_varint(*u);
             Ok(())
         }
         Value::Int(i) => {
-            let mut p = Writer::new();
-            p.put_zigzag(*i);
-            write_variant_payload(w, V_INT, p.as_slice());
+            let z = zigzag(*i);
+            w.put_variant_head(V_INT, varint_len(z));
+            w.put_varint(z);
             Ok(())
         }
         Value::Float(f) => {
             if !f.is_finite() {
                 return Err(Error::Value("variant: non-finite float".into()));
             }
-            let mut p = Writer::new();
-            p.put_f64_be(*f);
-            write_variant_payload(w, V_F64, p.as_slice());
+            w.put_variant_head(V_F64, 8);
+            w.put_f64_be(*f);
             Ok(())
         }
         Value::Str(s) => {
-            write_variant_payload(w, V_STR, s.as_bytes());
+            w.put_variant_head(V_STR, s.len());
+            w.put_raw(s.as_bytes());
             Ok(())
         }
         Value::Bytes(b) => {
-            write_variant_payload(w, V_BYTES, b);
+            w.put_variant_head(V_BYTES, b.len());
+            w.put_raw(b);
             Ok(())
         }
         Value::List(items) => {
-            let mut p = Writer::new();
+            let mut len = 0usize;
             for item in items {
-                encode_variant(item, &mut p, depth + 1, vocab)?;
+                len += variant_total_len(item, depth + 1, vocab)?;
             }
-            write_variant_payload(w, V_ARRAY, p.as_slice());
+            w.put_variant_head(V_ARRAY, len);
+            for item in items {
+                encode_variant(item, w, depth + 1, vocab)?;
+            }
             Ok(())
         }
         Value::Map(pairs) => {
-            let mut seen = std::collections::BTreeSet::new();
-            let mut p = Writer::new();
+            ensure_unique_variant_pairs(pairs)?;
+            let mut len = 0usize;
             for (k, val) in pairs {
-                if !seen.insert(k.as_str()) {
-                    return Err(Error::Value(format!("variant: duplicate map key {k:?}")));
-                }
-                encode_map_key(k, &mut p, vocab);
-                encode_variant(val, &mut p, depth + 1, vocab)?;
+                len += map_key_len(k, vocab);
+                len += variant_total_len(val, depth + 1, vocab)?;
             }
-            write_variant_payload(w, V_MAP, p.as_slice());
+            w.put_variant_head(V_MAP, len);
+            for (k, val) in pairs {
+                encode_map_key(k, w, vocab);
+                encode_variant(val, w, depth + 1, vocab)?;
+            }
             Ok(())
         }
     }
@@ -836,15 +976,12 @@ pub(crate) fn decode_variant(
         }
         V_MAP => {
             let mut pairs = Vec::new();
-            let mut seen = std::collections::BTreeSet::new();
             while pr.remaining() > 0 {
                 let key = decode_map_key(&mut pr, vocab)?;
-                if !seen.insert(key.clone()) {
-                    return Err(Error::Value(format!("variant: duplicate map key {key:?}")));
-                }
                 let val = decode_variant(&mut pr, depth + 1, vocab)?;
                 pairs.push((key, val));
             }
+            ensure_unique_variant_pairs(&pairs)?;
             Value::Map(pairs)
         }
         0 => {
@@ -973,14 +1110,18 @@ pub(crate) fn json_to_variant_value(v: &JsonValue) -> Result<Value, Error> {
             }
         }
         JsonValue::String(s) => {
-            if let Some(encoded) = s.strip_prefix("acc:bytes:") {
-                Value::Bytes(base64_decode(encoded)?)
-            } else if let Some(encoded) = s.strip_prefix("acc:") {
+            if let Some(encoded) = s.strip_prefix("acc:") {
+                let encoded = encoded.strip_prefix("bytes:").unwrap_or(encoded);
                 match base64_decode(encoded) {
                     Ok(bytes) => Value::Bytes(bytes),
+                    Err(_) if s.starts_with("acc:bytes:") => {
+                        return Err(Error::Value("acc: invalid base64 bytes payload".into()));
+                    }
                     Err(_) => Value::Str(s.clone()),
                 }
-            } else if let Some(number) = parse_large_int_text(s) {
+            } else if s.len() >= 16
+                && let Some(number) = parse_large_int_text(s)
+            {
                 number
             } else {
                 Value::Str(s.clone())
@@ -1058,28 +1199,328 @@ fn parse_large_int_text(s: &str) -> Option<Value> {
     }
 }
 
+enum JsonNum {
+    Int(i64),
+    Uint(u64),
+    Float(f64),
+}
+
+fn json_num_parts(n: &Number) -> Result<JsonNum, Error> {
+    if let Some(i) = n.as_i64() {
+        Ok(JsonNum::Int(i))
+    } else if let Some(u) = n.as_u64() {
+        Ok(JsonNum::Uint(u))
+    } else if let Some(f) = n.as_f64() {
+        if !f.is_finite() {
+            return Err(Error::Value("variant: non-finite float".into()));
+        }
+        Ok(JsonNum::Float(f))
+    } else {
+        Err(Error::Value(format!("unrepresentable number {n}")))
+    }
+}
+
+fn json_string_variant_len(s: &str) -> Result<usize, Error> {
+    if let Some(encoded) = s.strip_prefix("acc:") {
+        let payload = encoded.strip_prefix("bytes:").unwrap_or(encoded);
+        return match base64_decode(payload) {
+            Ok(bytes) => Ok(bytes.len()),
+            Err(_) if s.starts_with("acc:bytes:") => {
+                Err(Error::Value("acc: invalid base64 bytes payload".into()))
+            }
+            Err(_) => Ok(s.len()),
+        };
+    }
+    if s.len() >= 16
+        && let Some(num) = parse_large_int_text(s)
+    {
+        return Ok(match num {
+            Value::Int(i) => varint_len(zigzag(i)),
+            Value::Uint(u) => varint_len(u),
+            _ => s.len(),
+        });
+    }
+    Ok(s.len())
+}
+
+fn variant_json_payload_len(
+    v: &JsonValue,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<usize, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "variant: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    Ok(match v {
+        JsonValue::Null => 0,
+        JsonValue::Bool(_) => 1,
+        JsonValue::Number(n) => match json_num_parts(n)? {
+            JsonNum::Int(i) => varint_len(zigzag(i)),
+            JsonNum::Uint(u) => varint_len(u),
+            JsonNum::Float(_) => 8,
+        },
+        JsonValue::String(s) => json_string_variant_len(s)?,
+        JsonValue::Array(items) => {
+            let mut len = 0usize;
+            for item in items {
+                len += variant_json_total_len(item, depth + 1, vocab)?;
+            }
+            len
+        }
+        JsonValue::Object(map) => {
+            let mut len = 0usize;
+            for (k, val) in map {
+                len += map_key_len(k, vocab);
+                len += variant_json_total_len(val, depth + 1, vocab)?;
+            }
+            len
+        }
+    })
+}
+
+fn variant_json_total_len(
+    v: &JsonValue,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<usize, Error> {
+    let payload = variant_json_payload_len(v, depth, vocab)?;
+    Ok(variant_head_len(payload) + payload)
+}
+
+fn encode_variant_json(
+    v: &JsonValue,
+    w: &mut Writer,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "variant: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    match v {
+        JsonValue::Null => {
+            w.put_variant_head(V_NULL, 0);
+            Ok(())
+        }
+        JsonValue::Bool(b) => {
+            w.put_variant_head(V_BOOL, 1);
+            w.put_u8(u8::from(*b));
+            Ok(())
+        }
+        JsonValue::Number(n) => match json_num_parts(n)? {
+            JsonNum::Int(i) => {
+                let z = zigzag(i);
+                w.put_variant_head(V_INT, varint_len(z));
+                w.put_varint(z);
+                Ok(())
+            }
+            JsonNum::Uint(u) => {
+                w.put_variant_head(V_UINT, varint_len(u));
+                w.put_varint(u);
+                Ok(())
+            }
+            JsonNum::Float(f) => {
+                w.put_variant_head(V_F64, 8);
+                w.put_f64_be(f);
+                Ok(())
+            }
+        },
+        JsonValue::String(s) => {
+            if let Some(encoded) = s.strip_prefix("acc:") {
+                let payload = encoded.strip_prefix("bytes:").unwrap_or(encoded);
+                match base64_decode(payload) {
+                    Ok(bytes) => {
+                        w.put_variant_head(V_BYTES, bytes.len());
+                        w.put_raw(&bytes);
+                        return Ok(());
+                    }
+                    Err(_) if s.starts_with("acc:bytes:") => {
+                        return Err(Error::Value("acc: invalid base64 bytes payload".into()));
+                    }
+                    Err(_) => {}
+                }
+            } else if s.len() >= 16
+                && let Some(num) = parse_large_int_text(s)
+            {
+                return match num {
+                    Value::Int(i) => {
+                        let z = zigzag(i);
+                        w.put_variant_head(V_INT, varint_len(z));
+                        w.put_varint(z);
+                        Ok(())
+                    }
+                    Value::Uint(u) => {
+                        w.put_variant_head(V_UINT, varint_len(u));
+                        w.put_varint(u);
+                        Ok(())
+                    }
+                    _ => {
+                        w.put_variant_head(V_STR, s.len());
+                        w.put_raw(s.as_bytes());
+                        Ok(())
+                    }
+                };
+            }
+            w.put_variant_head(V_STR, s.len());
+            w.put_raw(s.as_bytes());
+            Ok(())
+        }
+        JsonValue::Array(items) => {
+            let mut len = 0usize;
+            for item in items {
+                len += variant_json_total_len(item, depth + 1, vocab)?;
+            }
+            w.put_variant_head(V_ARRAY, len);
+            for item in items {
+                encode_variant_json(item, w, depth + 1, vocab)?;
+            }
+            Ok(())
+        }
+        JsonValue::Object(map) => {
+            let mut len = 0usize;
+            for (k, val) in map {
+                len += map_key_len(k, vocab);
+                len += variant_json_total_len(val, depth + 1, vocab)?;
+            }
+            w.put_variant_head(V_MAP, len);
+            for (k, val) in map {
+                encode_map_key(k, w, vocab);
+                encode_variant_json(val, w, depth + 1, vocab)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn decode_variant_json(
+    r: &mut Reader<'_>,
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<JsonValue, Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "variant: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    let head = r.get_u8()?;
+    let ty = head & 0x0f;
+    let hi = head >> 4;
+    let len = if hi == 15 {
+        r.get_usize()?
+    } else {
+        hi as usize
+    };
+    let payload = r.get_slice(len)?;
+    let value = match ty {
+        V_UINT => {
+            let mut pr = Reader::new(payload);
+            let v = pr.get_varint()?;
+            pr.finish()?;
+            json_u64(v)
+        }
+        V_INT => {
+            let mut pr = Reader::new(payload);
+            let v = pr.get_zigzag()?;
+            pr.finish()?;
+            json_i64(v)
+        }
+        V_F64 => {
+            if len != 8 {
+                return Err(Error::Value(format!(
+                    "variant: F64 payload length must be 8, got {len}"
+                )));
+            }
+            let mut pr = Reader::new(payload);
+            let f = pr.get_f64_be()?;
+            pr.finish()?;
+            if !f.is_finite() {
+                return Err(Error::Value("variant: non-finite float".into()));
+            }
+            Number::from_f64(f)
+                .map(JsonValue::Number)
+                .ok_or_else(|| Error::Value("variant: non-finite float".into()))?
+        }
+        V_BOOL => {
+            if len != 1 {
+                return Err(Error::Value(format!(
+                    "variant: Bool payload length must be 1, got {len}"
+                )));
+            }
+            match payload[0] {
+                0 => JsonValue::Bool(false),
+                1 => JsonValue::Bool(true),
+                b => return Err(Error::Value(format!("variant: invalid bool byte {b:#04x}"))),
+            }
+        }
+        V_NULL => {
+            if len != 0 {
+                return Err(Error::Value(format!(
+                    "variant: Null payload length must be 0, got {len}"
+                )));
+            }
+            JsonValue::Null
+        }
+        V_STR => {
+            let s = std::str::from_utf8(payload)
+                .map_err(|e| Error::Utf8(e.to_string()))?
+                .to_owned();
+            JsonValue::String(s)
+        }
+        V_BYTES => JsonValue::String(format!("acc:{}", base64_encode(payload))),
+        V_ARRAY => {
+            let mut pr = Reader::new(payload);
+            let mut items = Vec::new();
+            while pr.remaining() > 0 {
+                items.push(decode_variant_json(&mut pr, depth + 1, vocab)?);
+            }
+            pr.finish()?;
+            JsonValue::Array(items)
+        }
+        V_MAP => {
+            let mut pr = Reader::new(payload);
+            let mut map = Map::new();
+            while pr.remaining() > 0 {
+                let key = decode_map_key(&mut pr, vocab)?;
+                if map.contains_key(&key) {
+                    return Err(Error::Value(format!("variant: duplicate map key {key:?}")));
+                }
+                let val = decode_variant_json(&mut pr, depth + 1, vocab)?;
+                map.insert(key, val);
+            }
+            pr.finish()?;
+            JsonValue::Object(map)
+        }
+        0 => {
+            return Err(Error::Value(
+                "schema is a first-class acc value; decode it with Spec".into(),
+            ));
+        }
+        _other => return Err(Error::Tag(head, "variant")),
+    };
+    Ok(value)
+}
+
 fn encode_value(v: &JsonValue, w: &mut Writer) -> Result<(), Error> {
-    let native = json_to_variant_value(v)?;
-    encode_variant(&native, w, 1, None)
+    encode_variant_json(v, w, 1, None)
 }
 
 fn decode_value(r: &mut Reader<'_>) -> Result<JsonValue, Error> {
-    let native = decode_variant(r, 1, None)?;
-    variant_value_to_json(&native)
+    decode_variant_json(r, 1, None)
 }
 
 /// Encode a generic value with map keys resolved read-only against `vocab`: names with an id
 /// write that id, everything else writes the inline-string key form. The codec never interns.
 fn encode_value_vocab(value: &JsonValue, vocab: &Vocab, w: &mut Writer) -> Result<(), Error> {
-    let native = json_to_variant_value(value)?;
-    encode_variant(&native, w, 1, Some(vocab))
+    encode_variant_json(value, w, 1, Some(vocab))
 }
 
 /// Decode a generic value under one vocabulary scope. Inline-string keys stay legal inside the
 /// same map; id keys unknown to the scope are errors.
 fn decode_value_vocab(r: &mut Reader<'_>, vocab: &Vocab) -> Result<JsonValue, Error> {
-    let native = decode_variant(r, 1, Some(vocab))?;
-    variant_value_to_json(&native)
+    decode_variant_json(r, 1, Some(vocab))
 }
 
 impl Encode for JsonValue {
