@@ -11,57 +11,40 @@ enum ProfileInts {
 }
 
 struct ProfileDef {
-    name: String,
+    name: &'static str,
     ints: ProfileInts,
 }
 
 impl Parse for ProfileDef {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let mut name: Option<String> = None;
-        let mut ints: Option<ProfileInts> = None;
-        while !input.is_empty() {
-            let key: syn::Ident = input.parse()?;
-            input.parse::<Token![=]>()?;
-            let value: LitStr = input.parse()?;
-            match key.to_string().as_str() {
-                "profile" => {
-                    let raw = value.value();
-                    syn::parse_str::<syn::Ident>(&raw).map_err(|_| {
-                        syn::Error::new(value.span(), "profile name must be a Rust identifier")
-                    })?;
-                    name = Some(raw);
-                }
-                "ints" => {
-                    let mode = match value.value().as_str() {
-                        "fixed" => ProfileInts::Fixed,
-                        "vint" => ProfileInts::Vint,
-                        other => {
-                            return Err(syn::Error::new(
-                                value.span(),
-                                format!("unknown ints mode `{other}` (expected `fixed` or `vint`)"),
-                            ));
-                        }
-                    };
-                    ints = Some(mode);
-                }
-                other => {
-                    return Err(syn::Error::new(
-                        key.span(),
-                        format!("unknown AccTyped attribute `{other}`"),
-                    ));
-                }
-            }
-            if input.peek(Token![,]) {
-                input.parse::<Token![,]>()?;
-            } else if !input.is_empty() {
-                return Err(input.error("expected `,`"));
-            }
+        let key: syn::Ident = input.parse()?;
+        if key != "profile" {
+            return Err(syn::Error::new(
+                key.span(),
+                "AccTyped attribute expects `profile = \"fixed\"|\"compact\"`",
+            ));
         }
-        let name =
-            name.ok_or_else(|| input.error("profile attribute needs `profile = \"name\"`"))?;
-        let ints =
-            ints.ok_or_else(|| input.error("profile attribute needs `ints = \"fixed\"|\"vint\"`"))?;
-        Ok(ProfileDef { name, ints })
+        input.parse::<Token![=]>()?;
+        let value: LitStr = input.parse()?;
+        if !input.is_empty() {
+            return Err(
+                input.error("profile attribute takes only `profile = \"fixed\"|\"compact\"`")
+            );
+        }
+        match value.value().as_str() {
+            "fixed" => Ok(ProfileDef {
+                name: "fixed",
+                ints: ProfileInts::Fixed,
+            }),
+            "compact" => Ok(ProfileDef {
+                name: "compact",
+                ints: ProfileInts::Vint,
+            }),
+            other => Err(syn::Error::new(
+                value.span(),
+                format!("unknown profile `{other}` (expected `fixed` or `compact`)"),
+            )),
+        }
     }
 }
 

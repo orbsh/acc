@@ -179,16 +179,16 @@ fn nested_struct_cell_uses_payload_len_and_roundtrips() {
 }
 
 #[derive(Debug, PartialEq, Clone, acc_derive::AccTyped)]
-#[acc(profile = "fixed", ints = "fixed")]
-#[acc(profile = "compact", ints = "vint")]
+#[acc(profile = "fixed")]
+#[acc(profile = "compact")]
 struct ProfileInner {
     code: u32,
     label: String,
 }
 
 #[derive(Debug, PartialEq, Clone, acc_derive::AccTyped)]
-#[acc(profile = "fixed", ints = "fixed")]
-#[acc(profile = "compact", ints = "vint")]
+#[acc(profile = "fixed")]
+#[acc(profile = "compact")]
 struct ProfileRow {
     id: u64,
     count: u32,
