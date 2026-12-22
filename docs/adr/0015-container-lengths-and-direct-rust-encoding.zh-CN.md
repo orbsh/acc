@@ -14,7 +14,7 @@ v9 的容器存元素个数（count）。v10 只存一个字节长度（typed `l
 
 1. **只保留 `payload_len` 一个定界字段，不再存 count。** 容器带自己的编码字节长度，不再同时带元素个数。count 需要每个容器多一个 vint，重复同一事实（两个字段可能互相矛盾），而且写的时候长度仍然必须先知道，编码收益为零。定宽 list 的个数是 `payload_len / width`；变长 list/map 的个数只能通过走载荷求出，这和不存长度只存 count、无法跳过时的情况一样。
 2. **Rust 类型直接 typed 编码器采用一字节乐观回填。** `Writer` 先为 `payload_len` 预留一个占位字节，子节点直接写进目标缓冲，随后原地填 vint。`payload_len < 128` 时直接覆盖占位字节；更宽时在占位处插入差额字节，把该容器的载荷整体右移一次（`copy_within`）。不需要逐容器临时缓冲，也不需要第二遍 sizing。实现为 `Writer::reserve_payload_len` / `Writer::finish_payload_len`，供生成的 typed cell 使用。
-3. **`AccTyped` derive 从 Rust 字段直接生成 v10 typed 布局。** derive 生成 `TypedDocument`（根 struct 文档：`fixed | flags | bitmap | optional fixed | variable cells`，无外层帧）和 `TypedCell`（同一 struct 作为嵌套 `[payload_len][document]` cell），以及返回等价 `Spec::Struct` 的 `typed_spec()`。编码直接读 Rust 字段，不构造 `serde_json::Value` 或 `acc::Value` 树。支持的字段映射：`bool` → `Bool`；`u8`/`u16`/`u32`/`u64` → `U8`/`U16`/`U32`/`U64`；`i8`/`i16`/`i32`/`i64` → `I8`/`I16`/`I32`/`I64`；`f32`/`f64` → `F32`/`F64`；`String` → `Str`；`Vec<T>` → `List<T>`；`BTreeMap<String, V>` → `Map<V>`；`Option<T>` 字段 → optional 字段；嵌套的 `AccTyped` struct → 嵌套 struct cell；`acc::Value` → `Variant`。固定宽度 cell 直接写原始字节，变长 cell 自定界，list/map/struct cell 使用上面的乐观回填。`Option<T>` 目前只表示字段级可选；derive 暂不支持 unnamed struct 和泛型类型。
+3. **`AccTyped` 从 Rust 字段直接生成 v10 typed 布局，并由文档级 profile 参数化。** derive 生成泛型 `TypedDocumentFor<P>` / `TypedCellFor<P>` 实现（`P: TypedProfile` 是零大小的编译期 marker），以及默认 fixed profile 的 `TypedDocument` / `TypedCell` API。重复的 struct 属性 `#[acc(profile = "wire", ints = "vint")]` 声明命名 profile；derive 为每个 profile 还生成固有方法 `encode_<name>`、`decode_<name>`、`typed_spec_<name>`。内置两个 profile：`FixedProfile`（默认；`u16`/`u32`/`u64` → `U16`/`U32`/`U64` 定宽 cell）和 `VintProfile`（`u16` → `Vint(2)`、`u32` → `Vint(4)`、`u64` → `Vint(8)` 变长 cell；`u8` 保持 `U8`，因为 schema 没有 `Vint(1)` 宽度）。有符号整数、浮点、bool、字符串、`Vec<T>`、`BTreeMap<String, V>`、`Option<T>` 字段、嵌套 `AccTyped` struct 和 `acc::Value` 语义不变。嵌套的 derive struct 对任意 `P` 都实现 trait，因此父文档的 profile 会递归作用于嵌套文档。每个 profile 生成自己的 schema；自描述批通过 schema 头区分 profile，out-of-band 调用方通过命名方法或 `encode_typed_bytes_as` / `decode_typed_bytes_as` 显式选择 profile。刻意不使用字段级编码属性。v9 的声明层 `AccWire` 布局不是 `AccTyped` 的兼容目标；它只为 fluxen 等既有声明层消费方保留。目前支持非泛型的命名 struct；暂不支持 unnamed struct 和泛型类型。编码直接读 Rust 字段，不构造 `serde_json::Value` 或 `acc::Value` 树；定宽 cell 直接写原始字节，变长 cell 自定界，list/map/struct cell 使用上面的乐观回填。
 4. **schema/native 与 JSON 边界路径继续用 sizing pass。** `encode_cell` / `encode_document` 与 variant 编码器仍在写之前算长度，因为它们处理的是 `acc::Value` 或 `serde_json::Value` 树，树节点上没有编码尺寸缓存。对这些路径，单遍缓存长度的计划是合适的后续优化；当前实现可能在各级父节点重复计算子节点长度。
 5. **JSON 不是主路径，不优化。** **批注：JSON 不是主路径，不优化。** `serde_json::Value` 和 JSON 文本保留为交换边界：直接 JSON-to-acc 路径与边界转换测试保持正确且足够快，但不计划做 schema 感知的 JSON 文本解析器、不绕过 `serde_json`、也不做更多 JSON 特有的尺寸计算优化。后续序列化性能工作放在 Rust typed 路径和 value 树尺寸计划上，不放在 JSON 摄入上。
 
@@ -26,6 +26,7 @@ v9 的容器存元素个数（count）。v10 只存一个字节长度（typed `l
 - **整条消息先写临时缓冲再复制一次。** 省掉逐容器分配，但容器内嵌长度仍需在缓冲里通过 sizing 或回填解决；只是额外多一次分配和一次整消息拷贝，对嵌套长度问题没有帮助。只适合输出端不是可回溯 `Vec` 或错误路径不能触碰输出的场景。否决作为通用策略。
 - **所有地方都用 sizing pass。** 不移动载荷，字节只写一遍；大字符串/bytes 的长度计算是 O(1)，适合大载荷。代价是值树的第二遍遍历，而且没有缓存长度计划时会按层重复计算子长度。保留给 value 树/JSON 编码器；不作为 Rust 直接编码器默认，因为小行和小容器会多一次可避免的遍历。
 - **schema 感知的 JSON 文本解析器，在解析时记录尺寸。** 可以跳过 `serde_json::Value`，在解析这一趟自底向上算长度，但只在 JSON 文本是主要输入时才有收益。主路径是 Rust 值，故按上面的 JSON 批注推迟。当前否决。
+- **字段级编码属性。** 逐字段 `#[acc(...)]` 切换（例如把单个整数标成 `Vint`）会把布局决定散落到每个字段声明上，生成的文档难读。profile 把开关放在文档级，嵌套类型天然保持一致，每个选定 profile 仍然只产生一份明确 schema。目前否决。
 - **Rust 对象先转 `acc::Value` / `serde_json::Value`，再复用现有 schema 编码器。** 这多出中间树和 sizing pass（本工作之前测过 native/typed 单行有额外开销）；derive 直接写同样的 wire 字节，不需要中间分配。否决作为 typed 序列化路径。
 
 ## 后果
@@ -34,4 +35,4 @@ v9 的容器存元素个数（count）。v10 只存一个字节长度（typed `l
 - `AccWire` 声明层不受影响，继续使用基于 count 的声明布局；它没有 `payload_len` 成本，保持 v9 的性能。`AccTyped` 是 Rust 类型可选的 v10 typed 布局。
 - 回填代价：小载荷只覆盖单字节占位，不拷贝；大于等于 128 字节的载荷会原地移动一次该容器的载荷；多层嵌套且每层前缀都扩宽时，内层字节可能每层祖先都移动一次。若某类负载被巨大的嵌套容器主导，下一步可对这些形状退回单遍缓存长度计划；逐容器临时缓冲仍不作为通用路径。
 - 解码性能：变长容器没有精确元素个数，`Vec`/`BTreeMap` 只能按 payload 长度启发式或动态扩容；换取有界 sub-reader 和 O(1) 跳过。常数量级的取舍，不是算法复杂度变化。
-- API 限制：`AccTyped` 只支持命名 struct，暂不支持泛型；`Option<T>` 表示字段可选而非独立 cell 类型；map key 目前是内联字符串（直接 typed 路径暂无 vocabulary scope）；`Dyn` 除 `acc::Value` 外尚未映射。`TypedDocument`/`TypedCell` 公开，手写实现可复用相同的回填辅助函数。
+- API 限制：`AccTyped` 只支持命名 struct，暂不支持泛型；`Option<T>` 表示字段可选而非独立 cell 类型；map key 目前是内联字符串（直接 typed 路径暂无 vocabulary scope）；`Dyn` 除 `acc::Value` 外尚未映射。profile 目前只有一个开关（`ints = "fixed" | "vint"`）；`VintProfile` 下 `u8` 和有符号整数仍保持定宽。`TypedDocumentFor<P>` / `TypedCellFor<P>` 公开，手写实现可复用相同的回填辅助函数；便捷 profile 方法生成在各个 derive 类型上。
