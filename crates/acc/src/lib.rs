@@ -55,8 +55,9 @@ pub use access::{
 };
 pub use schema_vocab::{SchemaVocab, SchemaVocabs};
 pub use typed::{
-    Field, Spec, TypedRecords, decode_value_with_spec, decode_with_spec, encode_value_with_spec,
-    encode_with_spec,
+    Field, Spec, TypedCell, TypedDocument, TypedRecords, decode_typed_bytes,
+    decode_typed_document_cell, decode_value_with_spec, decode_with_spec, encode_typed_bytes,
+    encode_typed_document_cell, encode_value_with_spec, encode_with_spec,
 };
 pub use value::Value;
 pub use vocab::{Vocab, VocabId, Vocabs};
@@ -220,6 +221,38 @@ impl Writer {
             self.put_u8(0xf0 | ty);
             self.put_usize(payload_len);
         }
+    }
+
+    /// Reserve one byte for a `payload_len` vint and return its position; the caller writes the
+    /// payload after it and calls [`Writer::finish_payload_len`]. The reservation is optimistic:
+    /// small payloads fill the byte in place, while a payload needing a wider vint shifts the
+    /// payload right once. No temporary container buffer is involved.
+    pub fn reserve_payload_len(&mut self) -> usize {
+        let pos = self.buf.len();
+        self.buf.push(0);
+        pos
+    }
+
+    /// Fill the placeholder reserved by [`Writer::reserve_payload_len`] with the byte length of
+    /// the payload written after it, widening the vint and shifting that payload when needed.
+    pub fn finish_payload_len(&mut self, pos: usize) -> Result<(), Error> {
+        let payload_len = self.buf.len() - pos - 1;
+        let width = varint_width(payload_len as u64);
+        if width == 1 {
+            self.buf[pos] = payload_len as u8;
+            return Ok(());
+        }
+        let extra = width - 1;
+        let old_len = self.buf.len();
+        self.buf.resize(old_len + extra, 0);
+        self.buf.copy_within(pos + 1..old_len, pos + 1 + extra);
+        let mut encoded = Writer::new();
+        encoded.put_usize(payload_len);
+        if encoded.buf.len() != width {
+            return Err(Error::Value("payload_len: vint width overflow".into()));
+        }
+        self.buf[pos..pos + width].copy_from_slice(&encoded.buf);
+        Ok(())
     }
 }
 

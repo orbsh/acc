@@ -12,6 +12,7 @@
     )
 )]
 
+mod typed;
 mod wire;
 
 use proc_macro::TokenStream;
@@ -34,4 +35,14 @@ fn into_ts(result: syn::Result<TokenStream2>) -> TokenStream {
 pub fn acc_wire(input: TokenStream) -> TokenStream {
     let ast = parse_macro_input!(input as DeriveInput);
     into_ts(wire::derive_wire(&ast))
+}
+
+/// Direct Rust-type encoder/decoder for the v10 schema-driven typed layout: generates
+/// `TypedDocument` (root struct document) and `TypedCell` (nested `[payload_len][document]`)
+/// with the v10 region order and optimistic `payload_len` backfill. No JSON or `acc::Value`
+/// tree is built; `Option<T>` fields are optional, other fields required.
+#[proc_macro_derive(AccTyped)]
+pub fn acc_typed(input: TokenStream) -> TokenStream {
+    let ast = parse_macro_input!(input as DeriveInput);
+    into_ts(typed::derive_typed(&ast))
 }
