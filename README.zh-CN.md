@@ -17,7 +17,7 @@ schema 不是外部 IDL，也不是第二种线格式：它是带 tag 0（`TAG_S
 - **Records**：variant 层里的同构记录数组：字段名写一次，然后每行一个 variant 值列表。自描述，不需要外部 schema。
 - **类型化 collection / Typed records**：带 schema 的同质容器：`[schema 值][容器 kind 字节（array 或 map）][数据区]`；`TypedRecords` 是 struct schema 上的 array 情形。类型描述符随批传输，每格不带类型 tag；可选字段用每行 presence 位图；嵌套 struct/list/map 递归处理。
 
-带帧的消息是一个版本字节（`VERSION`，当前为 11）加编码后的值。值 tag 0 是 schema 值（schema kind 25 是 schema 词表引用）。variant 层的类型半字节是 1 uint、2 int（ZigZag vint）、3 f64、4 bool、5 null、6 str、7 bytes、8 array、9 map；类型 0 保留，10..15 空闲。map 键自带形态，一个键 vint：`0` 后跟 `[len vint][UTF-8]` 是内联字符串，`n >= 1` 是词表 id；variant map 与 schema 驱动的 `map<V>` 共用这套语法。定宽 schema 数字一律大端；`vint` 是无符号前缀单调变长整数（宽度由首字节前导 1 位数给出，负载大端，字节序等于值序），variant 层有符号整数是同一布局上的 ZigZag vint；非最小 vint 宽度拒收。`Spec::FixedBytes(N)` 是定宽原始字节，`Spec::Bytes` 是带长度前缀的原始字节。
+带帧的消息是一个版本字节（`VERSION`，当前为 10）加编码后的值。值 tag 0 是 schema 值（schema kind 25 是 schema 词表引用）。variant 层的类型半字节是 1 uint、2 int（ZigZag vint）、3 f64、4 bool、5 null、6 str、7 bytes、8 array、9 map；类型 0 保留，10..15 空闲。map 键自带形态，一个键 vint：`0` 后跟 `[len vint][UTF-8]` 是内联字符串，`n >= 1` 是词表 id；variant map 与 schema 驱动的 `map<V>` 共用这套语法。定宽 schema 数字一律大端；`vint` 是无符号前缀单调变长整数（宽度由首字节前导 1 位数给出，负载大端，字节序等于值序），variant 层有符号整数是同一布局上的 ZigZag vint；非最小 vint 宽度拒收。`Spec::FixedBytes(N)` 是定宽原始字节，`Spec::Bytes` 是带长度前缀的原始字节。
 
 JSON 边界约定：超出 JSON 精确 f64 整数范围（±(2^53 - 1)）的整数写成十进制文本字面量（输入两种形态都接受）；数字相关包装（`offset`、`quant`、`vocab`、`vint`）先换算成逻辑数字（`offset` 是绝对 i64，`quant` 是带 P 位小数的十进制数），再按前面规则处理。`uuid4`/`uuid7` 用 RFC 4122 带连字符文本。带类型二进制格是 `<kind>:<base64>`（`bytes:...`、`fixed_bytes:...`）；未知/透明的 variant 字节是 `acc:<base64>`。时间相关类型用 RFC 3339 文本。
 

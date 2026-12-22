@@ -2,7 +2,7 @@
 
 > **Languages:** English (primary) · [中文](wire-format.zh-CN.md)
 
-**Status:** normative reference for the current format (`VERSION` 11: the ADR-0014 storage-first value model from wire 10, plus the version-byte move for fluxen ADR-0083's stamp schema; landed in `crates/acc/src`). This is the single place for the byte layout and encoding rules; decisions and their rationale live in [ADR-0014](../adr/0014-storage-first-value-model.md) and the ADRs it absorbs (0012, 0013) and references (0003, 0006, 0007, 0008, 0009, 0011).
+**Status:** normative reference for the current format (`VERSION` 10: the ADR-0014 storage-first value model; landed in `crates/acc/src`). This is the single place for the byte layout and encoding rules; decisions and their rationale live in [ADR-0014](../adr/0014-storage-first-value-model.md) and the ADRs it absorbs (0012, 0013) and references (0003, 0006, 0007, 0008, 0009, 0011).
 
 ## 1. Vocabulary and layers
 

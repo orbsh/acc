@@ -2,7 +2,7 @@
 
 > **语言：** [English](wire-format.md)（主版本） · 中文
 
-**状态：** 当前格式（`VERSION` 11：wire 10 的 ADR-0014 存储优先值模型，加上为 fluxen ADR-0083 stamp schema 移动的版本字节；已在 `crates/acc/src` 落地）的规范参考。本页是字节布局与编码规则的唯一出处；决策与理由在 [ADR-0014](../adr/0014-storage-first-value-model.zh-CN.md) 以及它吸收（0012、0013）和引用（0003、0006、0007、0008、0009、0011）的 ADR 里。
+**状态：** 当前格式（`VERSION` 10：ADR-0014 存储优先值模型；已在 `crates/acc/src` 落地）的规范参考。本页是字节布局与编码规则的唯一出处；决策与理由在 [ADR-0014](../adr/0014-storage-first-value-model.zh-CN.md) 以及它吸收（0012、0013）和引用（0003、0006、0007、0008、0009、0011）的 ADR 里。
 
 ## 1. 词汇与分层
 
