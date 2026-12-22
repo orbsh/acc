@@ -814,8 +814,8 @@ pub(crate) fn variant_total_len(
     Ok(variant_head_len(payload) + payload)
 }
 
-/// Total encoded bytes of a variant map over borrowed entries (the open-root segment).
-pub(crate) fn variant_map_pairs_total_len(
+/// Payload bytes of a variant map over borrowed entries (the open-root segment).
+fn variant_map_pairs_payload_len(
     pairs: &[(&str, &Value)],
     depth: usize,
     vocab: Option<&Vocab>,
@@ -830,6 +830,16 @@ pub(crate) fn variant_map_pairs_total_len(
         payload += map_key_len(k, vocab);
         payload += variant_total_len(val, depth + 1, vocab)?;
     }
+    Ok(payload)
+}
+
+/// Total encoded bytes of a variant map over borrowed entries (the open-root segment).
+pub(crate) fn variant_map_pairs_total_len(
+    pairs: &[(&str, &Value)],
+    depth: usize,
+    vocab: Option<&Vocab>,
+) -> Result<usize, Error> {
+    let payload = variant_map_pairs_payload_len(pairs, depth, vocab)?;
     Ok(variant_head_len(payload) + payload)
 }
 
@@ -840,13 +850,7 @@ pub(crate) fn encode_variant_map_pairs(
     depth: usize,
     vocab: Option<&Vocab>,
 ) -> Result<(), Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "variant: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    let payload = variant_map_pairs_total_len(pairs, depth, vocab)?;
-    let payload = payload - variant_head_len(payload);
+    let payload = variant_map_pairs_payload_len(pairs, depth, vocab)?;
     w.put_variant_head(V_MAP, payload);
     for (k, val) in pairs {
         encode_map_key(k, w, vocab);
