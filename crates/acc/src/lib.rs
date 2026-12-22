@@ -55,9 +55,12 @@ pub use access::{
 };
 pub use schema_vocab::{SchemaVocab, SchemaVocabs};
 pub use typed::{
-    Field, Spec, TypedCell, TypedDocument, TypedRecords, decode_typed_bytes,
-    decode_typed_document_cell, decode_value_with_spec, decode_with_spec, encode_typed_bytes,
-    encode_typed_document_cell, encode_value_with_spec, encode_with_spec,
+    Field, FixedProfile, IntEncoding, Spec, TypedCell, TypedCellFor, TypedDocument,
+    TypedDocumentFor, TypedProfile, TypedRecords, VintProfile, decode_typed_bytes,
+    decode_typed_bytes_as, decode_typed_document_cell, decode_typed_document_cell_as,
+    decode_value_with_spec, decode_with_spec, encode_typed_bytes, encode_typed_bytes_as,
+    encode_typed_document_cell, encode_typed_document_cell_as, encode_value_with_spec,
+    encode_with_spec,
 };
 pub use value::Value;
 pub use vocab::{Vocab, VocabId, Vocabs};

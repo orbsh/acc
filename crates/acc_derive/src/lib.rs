@@ -41,7 +41,7 @@ pub fn acc_wire(input: TokenStream) -> TokenStream {
 /// `TypedDocument` (root struct document) and `TypedCell` (nested `[payload_len][document]`)
 /// with the v10 region order and optimistic `payload_len` backfill. No JSON or `acc::Value`
 /// tree is built; `Option<T>` fields are optional, other fields required.
-#[proc_macro_derive(AccTyped)]
+#[proc_macro_derive(AccTyped, attributes(acc))]
 pub fn acc_typed(input: TokenStream) -> TokenStream {
     let ast = parse_macro_input!(input as DeriveInput);
     into_ts(typed::derive_typed(&ast))

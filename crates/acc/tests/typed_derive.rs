@@ -9,7 +9,8 @@
 )]
 
 use acc::{
-    TypedDocument, decode_typed_bytes, decode_with_spec, encode_typed_bytes, encode_with_spec,
+    FixedProfile, Spec, TypedDocument, VintProfile, decode_typed_bytes, decode_typed_bytes_as,
+    decode_with_spec, encode_typed_bytes, encode_typed_bytes_as, encode_with_spec,
 };
 use serde_json::{Map, Value as JsonValue, json};
 use std::collections::BTreeMap;
@@ -175,4 +176,122 @@ fn nested_struct_cell_uses_payload_len_and_roundtrips() {
     };
     let bytes = encode_typed_bytes(&inner).unwrap();
     assert_eq!(decode_typed_bytes::<Inner>(&bytes).unwrap(), inner);
+}
+
+#[derive(Debug, PartialEq, Clone, acc_derive::AccTyped)]
+#[acc(profile = "fixed", ints = "fixed")]
+#[acc(profile = "compact", ints = "vint")]
+struct ProfileInner {
+    code: u32,
+    label: String,
+}
+
+#[derive(Debug, PartialEq, Clone, acc_derive::AccTyped)]
+#[acc(profile = "fixed", ints = "fixed")]
+#[acc(profile = "compact", ints = "vint")]
+struct ProfileRow {
+    id: u64,
+    count: u32,
+    small: u16,
+    name: String,
+    active: bool,
+    inner: ProfileInner,
+}
+
+fn typed_field(name: &str, ty: Spec, optional: bool) -> acc::Field {
+    acc::Field {
+        name: name.to_string(),
+        ty,
+        optional,
+    }
+}
+
+#[test]
+fn document_level_profiles_generate_fixed_and_vint_layouts() {
+    let row = ProfileRow {
+        id: 5,
+        count: 9,
+        small: 7,
+        name: "n".to_string(),
+        active: true,
+        inner: ProfileInner {
+            code: 3,
+            label: "x".to_string(),
+        },
+    };
+    let json = json!({
+        "id": 5u64,
+        "count": 9u32,
+        "small": 7u16,
+        "name": "n",
+        "active": true,
+        "inner": {"code": 3u32, "label": "x"},
+    });
+
+    let compact_inner = Spec::Struct {
+        fields: vec![
+            typed_field("code", Spec::Vint(4), false),
+            typed_field("label", Spec::Str, false),
+        ],
+        open: false,
+    };
+    let expected_compact = Spec::Struct {
+        fields: vec![
+            typed_field("id", Spec::Vint(8), false),
+            typed_field("count", Spec::Vint(4), false),
+            typed_field("small", Spec::Vint(2), false),
+            typed_field("name", Spec::Str, false),
+            typed_field("active", Spec::Bool, false),
+            typed_field("inner", compact_inner, false),
+        ],
+        open: false,
+    };
+    assert_eq!(ProfileRow::typed_spec_compact(), expected_compact);
+
+    let fixed_inner = Spec::Struct {
+        fields: vec![
+            typed_field("code", Spec::U32, false),
+            typed_field("label", Spec::Str, false),
+        ],
+        open: false,
+    };
+    let expected_fixed = Spec::Struct {
+        fields: vec![
+            typed_field("id", Spec::U64, false),
+            typed_field("count", Spec::U32, false),
+            typed_field("small", Spec::U16, false),
+            typed_field("name", Spec::Str, false),
+            typed_field("active", Spec::Bool, false),
+            typed_field("inner", fixed_inner, false),
+        ],
+        open: false,
+    };
+    assert_eq!(ProfileRow::typed_spec_fixed(), expected_fixed);
+    assert_eq!(ProfileRow::typed_spec(), expected_fixed);
+
+    let fixed = row.encode_fixed().unwrap();
+    let compact = row.encode_compact().unwrap();
+    assert_eq!(
+        fixed,
+        encode_with_spec(&expected_fixed, &json, None).unwrap()
+    );
+    assert_eq!(
+        compact,
+        encode_with_spec(&expected_compact, &json, None).unwrap()
+    );
+    assert!(compact.len() < fixed.len());
+    assert_eq!(ProfileRow::decode_fixed(&fixed).unwrap(), row);
+    assert_eq!(ProfileRow::decode_compact(&compact).unwrap(), row);
+    assert_eq!(
+        encode_typed_bytes_as::<ProfileRow, FixedProfile>(&row).unwrap(),
+        fixed
+    );
+    assert_eq!(
+        encode_typed_bytes_as::<ProfileRow, VintProfile>(&row).unwrap(),
+        compact
+    );
+    assert_eq!(
+        decode_typed_bytes_as::<ProfileRow, VintProfile>(&compact).unwrap(),
+        row
+    );
 }
