@@ -15,3 +15,4 @@
 - [0011 — 一种无符号 varint：前缀单调，字节序等于值序](0011-one-prefix-monotonic-varint.zh-CN.md)
 - [0012 — map 键自带形态：词表 id 或内联字符串](0012-per-entry-map-key-form.zh-CN.md)
 - [0013 — 通用值头字节携带载荷长度](0013-generic-value-head-carries-length.zh-CN.md)
+- [0014 — 存储优先的值模型：okm 的类型，一份文档布局](0014-storage-first-value-model.zh-CN.md)

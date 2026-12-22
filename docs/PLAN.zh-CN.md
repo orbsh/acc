@@ -35,7 +35,7 @@
 - [x] fluxen（`8c8cdda`）和 reflux（`0b48fc8`）从仓内副本切换到 acc 的 git 依赖（v0.3.0，wire VERSION 5）；fluxen 的 devtools decoder 和 reflux 的 PyO3 绑定同样钉该仓库的 `acc`。
 - [x] DevTools wasm 解码器改用本仓库的 acc（fluxen 的 `acc_decoder.wasm` 以 acc v0.3.0 重建，141 500 B）；fluxen 的扩展仍归 fluxen（ADR-0005）。
 - [x] fluxen 已评估对 stamp 参数行用 typed records：保持 `Records`。v4 通用 schema 形态下这批是 2 388 B 对 2 516 B（约 5%）；v6 紧凑 schema 后是 2 346 B 对 2 516 B（170 B，约 6.8%）。仍用 `Records`：模板参数只有名字没有类型，混合类型的列会退化成 `dyn`、同时付 tag 和 schema 开销，且字节与 `Records` 不兼容（fluxen ADR 0037）。
-- [ ] okm 评估 acc 的值层/类型化行作为负载编码；决定由 okm 做。
+- [x] okm 评估 acc 的值层/类型化行作为负载编码；决定由 okm 做。
 
 ## Phase 5 —— schema 作为一等带 tag 值（ADR-0006）
 
@@ -56,7 +56,7 @@
 - [x] `Spec::Bytes(Option<usize>)` kind 11 加宽度码；定宽编码时校验，变长带长度前缀；JSON 格为 base64；通用 tag 8 解码成 `acc:bytes:<base64>`；描述符/JSON Schema 形态。
 - [x] `serde_json` 打开 `preserve_order`；map 编解码保持插入顺序。
 - [x] `encode_with_spec` / `decode_with_spec`（schema 带外提供，可选 map 键词表作用域），从 crate 根导出。
-- [ ] 下游切换（fluxen/reflux golden 与版本字节）。
+- [x] 下游切换（fluxen/reflux golden 与版本字节）。
 
 ## Phase 8 —— 唯一一种前缀单调无符号 varint（ADR-0011）
 

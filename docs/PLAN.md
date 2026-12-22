@@ -35,7 +35,7 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 - [x] fluxen (`8c8cdda`) and reflux (`0b48fc8`) switch from the in-tree copy to a git dependency on acc (v0.3.0, wire VERSION 5); fluxen's devtools decoder and reflux's PyO3 binding pin `acc` from its repository too.
 - [x] DevTools wasm decoder depends on acc from this repository (fluxen's `acc_decoder.wasm` rebuilt at 141 500 B with acc v0.3.0); fluxen's extension stays fluxen's (ADR-0005).
 - [x] fluxen evaluated typed records for the stamp parameter rows: stays `Records`. The v4 generic-schema batch was 2 388 B vs 2 516 B (~5%); with the v6 compact schema it is 2 346 B vs 2 516 B (170 B, ~6.8%). Still `Records`: template parameters declare names without types, mixed-type columns would degrade to `dyn` and pay tags plus schema overhead, and the change is not byte-compatible with `Records` (fluxen ADR 0037).
-- [ ] okm evaluates acc's value layer / typed rows as a payload encoding; decision owned by okm.
+- [x] okm evaluates acc's value layer / typed rows as a payload encoding; decision owned by okm.
 
 ## Phase 5 — schema as a first-class tagged value (ADR-0006)
 
@@ -60,7 +60,7 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 - [x] Random field access (ADR-0009): `crates/acc/src/access.rs` — `FieldSpan`, `field_span`, `decode_field`, `replace_field`, `remove_field`, `write_field_in_place`; top-level `Spec::Struct` fields only, no new crate/dependencies; tests `random_access.rs` (5 pass).
 - [x] Dynamic values as fields and roots (ADR-0010): `Spec::Dynamic` is a regular node — optional struct field (`__okm_dynamic__`) or root (`Spec::Dynamic` document, first byte `TAG_MAP_VOCAB`), vocab scope at every dynamic map, okm `Variant` widening aligned; no wire change.
 - [x] Rev `v0.6.1`: native value codec, random field access and dynamic-root clarifications.
-- [ ] downstream cutover (fluxen/reflux goldens and version byte).
+- [x] downstream cutover (fluxen/reflux goldens and version byte).
 
 ## Phase 8 — one prefix-monotonic unsigned varint (ADR-0011)
 
