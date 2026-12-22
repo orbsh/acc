@@ -68,21 +68,20 @@ kind 字节 0..127（bit 7 只在 struct 字段的 kind 字节里是可选项，
 | 15 | `vocab<W>` | `W` 为 vint，取 1、2、4、8、16 之一 |
 | 16 | `quant<P>` | `P` 为 vint（小数位数；固定 i64，宽度 8） |
 | 17 | `offset(base)` | `base` 为 ZigZag vint（逻辑 i64；wire u32 位移，宽度 4） |
-| 18 | `reverse<T>` | 嵌套 schema `T`，必须是定宽 |
-| 19 | `vint<W>` | `W` 为 vint，取 2、4、8 之一（无符号值域） |
-| 20 | `str` | 无（变长） |
-| 21 | `bytes` | 无（变长） |
-| 22 | `list<T>` | 嵌套 schema `T` |
-| 23 | `map<V>` | 嵌套 schema `V`（键为字符串语义；§4） |
-| 24 | `struct` | 字段数 vint、struct flags 字节、然后字段 |
-| 25 | `variant` | 无 |
-| 26 | `ref` | schema 词表 id 为 vint（ADR-0007） |
+| 18 | `vint<W>` | `W` 为 vint，取 2、4、8 之一（无符号值域） |
+| 19 | `str` | 无（变长） |
+| 20 | `bytes` | 无（变长） |
+| 21 | `list<T>` | 嵌套 schema `T` |
+| 22 | `map<V>` | 嵌套 schema `V`（键为字符串语义；§4） |
+| 23 | `struct` | 字段数 vint、struct flags 字节、然后字段 |
+| 24 | `variant` | 无 |
+| 25 | `ref` | schema 词表 id 为 vint（ADR-0007） |
 
-**定宽 kind** 是 0..18（`reverse` 的 `T` 须定宽；null 宽 0；`vocab<W>` 宽 W；`quant` 宽 8；`offset` 宽 4；uuid 16；fixed_bytes N）。**变长 kind** 是 19..26（`vint`、`str`、`bytes`、`list`、`map`、`struct`、`variant`，以及展开后按目标 schema 的宽度分类的 `ref`）。
+**定宽 kind** 是 0..17（null 宽 0；`vocab<W>` 宽 W；`quant` 宽 8；`offset` 宽 4；uuid 16；fixed_bytes N）。**变长 kind** 是 18..25（`vint`、`str`、`bytes`、`list`、`map`、`struct`、`variant`，以及展开后按目标 schema 的宽度分类的 `ref`）。
 
 **`struct` 载荷：** `field_count`（vint）、`struct_flags`（一字节：bit 0 = 该 schema 允许根 variant 段；bits 1..7 必须为 0），然后 `field_count` 个字段。一个字段 = 名字（`[len vint][UTF-8]`）、kind 字节（`optional 位 0x80 | kind id`）、再跟该 kind 的参数/嵌套 schema。限制：深度 64（`MAX_DEPTH`）、同 struct 内重复字段名拒收、每 struct 至多 64 个可选字段、宽度/参数必须合法。没有声明字段也没有开放半的 struct 归一化为根 `variant` schema；没有声明字段的 struct 不允许带开放半（归一化为根 `variant`）。
 
-**`ref`（26）：** vint id，指向调用方声明的 schema 词表（`SchemaVocabs`，id 从 1 起，带外）。编码器根保持内联，可把嵌套复合节点替换成 ref；解码器在任意位置解析 ref（含根 ref）并要求已声明作用域；ref 展开为有限树；不可递归。
+**`ref`（25）：** vint id，指向调用方声明的 schema 词表（`SchemaVocabs`，id 从 1 起，带外）。编码器根保持内联，可把嵌套复合节点替换成 ref；解码器在任意位置解析 ref（含根 ref）并要求已声明作用域；ref 展开为有限树；不可递归。
 
 ## 4. map 与 array
 
@@ -175,7 +174,7 @@ variant 层承载 okm 值模型的无宽度形状：`U8/U16/U32/U64` 展宽为 `
 schema 只能在集合粒度自描述地嵌入：
 
 ```text
-typed collection = [schema 值：00 + schema 语法（内联或 kind 26 ref）]
+typed collection = [schema 值：00 + schema 语法（内联或 kind 25 ref）]
                    [容器 kind 字节：0x01 array | 0x02 map]
                    [数据区]
 ```
@@ -193,7 +192,7 @@ typed collection = [schema 值：00 + schema 语法（内联或 kind 26 ref）]
 
 ## 9. 限制与拒收
 
-`MAX_DEPTH = 64`（schema 树、struct/list/map/variant 嵌套、ref 展开）；每 struct 至多 64 个可选字段；重复 struct 字段名、解析后重复的 map 键、重复的 schema 词表项拒收；非最小 vint 拒收；载荷长度必须正好读完（尾随字节拒收）；未知 variant 类型由整值解码拒收（部分访问器可跳过）；未知词表 id、map 键里的 id 0、id 形态缺作用域、不支持的包装参数（非法 vocab 宽度、非定宽的 `reverse<T>`、未知的 `vint<W>` 宽度）、带框载荷的尾随字节、超过深度上限，全部是错误。
+`MAX_DEPTH = 64`（schema 树、struct/list/map/variant 嵌套、ref 展开）；每 struct 至多 64 个可选字段；重复 struct 字段名、解析后重复的 map 键、重复的 schema 词表项拒收；非最小 vint 拒收；载荷长度必须正好读完（尾随字节拒收）；未知 variant 类型由整值解码拒收（部分访问器可跳过）；未知词表 id、map 键里的 id 0、id 形态缺作用域、不支持的包装参数（非法 vocab 宽度、未知的 `vint<W>` 宽度）、带框载荷的尾随字节、超过深度上限，全部是错误。
 
 ## 10. 字节示例
 
@@ -203,13 +202,13 @@ typed collection = [schema 值：00 + schema 语法（内联或 kind 26 ref）]
 
 ```text
 00        TAG_SCHEMA
-18        struct（kind 24）
+17        struct（kind 23）
 02        两个字段
 01        struct flags：bit 0 = 允许开放根半
 01 61     字段 a：len 1，"a"
 04        kind u32（4）
 01 62     字段 b：len 1，"b"
-94        kind str（20）| optional 位 0x80
+93        kind str（19）| optional 位 0x80
 ```
 
 `a = 1`、`b = "x"`、开放半 = variant `Null` 的文档：

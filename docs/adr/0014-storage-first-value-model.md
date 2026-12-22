@@ -37,7 +37,6 @@ Fixed-width kinds (width is a schema constant; cell is raw bytes, no tag, no len
 | `vocab<W>` (W ∈ 1,2,4,8,16) | W | unsigned BE id into the field's caller-owned data vocabulary |
 | `quant<P>` | 8 | fixed-point i64 (value × 10^P) |
 | `offset(base)` | 4 | u32 displacement from a schema-fixed base (logical i64) |
-| `reverse<T>` | width of T | bit-flipped fixed scalar (descending order in ordered bytes) |
 | `null` | 0 | nothing stored |
 
 Variable-width kinds:
@@ -52,7 +51,7 @@ Variable-width kinds:
 | `struct { fields }` | named fields, optional bitmap, recursive document layout (§2) |
 | `variant` | self-describing value: usable as a field, a list/map element, or the root open half |
 
-Coverage: okm-value `Variant`'s `U8` `U16` `U32` `U64` `I64` `F64` `Str` `Bytes` `Bool` `Null` `Array` `Map` map to the fixed integer kinds, `f64`, `str`, `bytes`, `bool`, `null`, `list<variant>`, `map<variant>` (or typed `list<T>`/`map<V>` when a schema is known); wrappers land as `vocab<W>`, `vint<W>`, `quant<P>`, `offset(base)`, `reverse<T>`, `uuid4`/`uuid7`, `fixed_bytes(N)`, and `Vector<T>` becomes `list<T>`. Consumer-only wrappers (`Secret`, `Ref`/`Refs` key embedding) stay consumer semantics over fixed bytes / declared relations.
+Coverage: okm-value `Variant`'s `U8` `U16` `U32` `U64` `I64` `F64` `Str` `Bytes` `Bool` `Null` `Array` `Map` map to the fixed integer kinds, `f64`, `str`, `bytes`, `bool`, `null`, `list<variant>`, `map<variant>` (or typed `list<T>`/`map<V>` when a schema is known); wrappers land as `vocab<W>`, `vint<W>`, `quant<P>`, `offset(base)`, `uuid4`/`uuid7`, `fixed_bytes(N)`, and `Vector<T>` becomes `list<T>`. Consumer-only wrappers (`Secret`, `Ref`/`Refs` key embedding) stay consumer semantics over fixed bytes / declared relations. Order transforms (`Reverse<T>`, sign-flip key prefixes) are key-layer concerns: they stay in okm with key encoding, not in acc's value schema (acc values are not compared by byte order).
 
 **Signed numbers, ZigZag, vint.** A vint is an unsigned variable-length encoding (prefix-monotonic: byte order = numeric order), so a signed value rides one only after a signed→unsigned mapping. There are three ways and they differ in what they trade: **ZigZag** (`i -> (i << 1) ^ (i >> 63)`) makes small magnitudes of both signs stay one byte and is branchless, but destroys numeric order — right for `variant` values (not key material), wrong for ordered bytes; **sign-flip** (`i -> (i as uN) ^ sign_bit`) keeps signed byte order but maps every negative to the top of the range, so -1 becomes a nine-byte vint — order without compactness; **fixed-width two's complement** is what ordered schema fields already have from their width, no mapping at all. Decision: fixed-width signed schema fields are two's-complement big-endian with no ZigZag (order comes from width and, for keys, the caller's key transform); unsigned space-saving fields use `vint<uT>`; signed values in a known window use `offset(base)` or a fixed width; there is no signed vint field type. The `variant` layer carries integers as **vint**: unsigned as-is, signed ZigZag-mapped over vint — the only ZigZag use, confirmed (variant values are not key material).
 
@@ -94,7 +93,7 @@ For reference, the **current** v9 layout this replaces: generic array = `TAG_ARR
 
 ### 4. The schema is an acc value; embedding is collection-scoped
 
-The schema stays a first-class acc value (`TAG_SCHEMA = 0` plus the compact kind grammar), extended to §1's kinds: kind byte space 0..127 (bit 7 stays the struct-field optional flag), wrapper kinds carry params, compound kinds carry nested schemas, struct carries field count and names. Limits: depth 64, duplicate field names refused, ≤64 optional fields per struct, no recursive schemas (a schema is a finite tree; a schema-vocab ref expands to one; ADR-0007 kind 10 stays).
+The schema stays a first-class acc value (`TAG_SCHEMA = 0` plus the compact kind grammar), extended to §1's kinds: kind byte space 0..127 (bit 7 stays the struct-field optional flag), wrapper kinds carry params (`fixed_bytes(N)`, `vocab<W>`, `quant<P>`, `offset(base)`, `vint<W>`), compound kinds carry nested schemas, struct carries field count and names. Limits: depth 64, duplicate field names refused, ≤64 optional fields per struct, no recursive schemas (a schema is a finite tree; a schema-vocabulary ref expands to one; schema-vocabulary refs stay (ADR-0007), kind 25 in this numbering).
 
 A schema that describes a single value inside itself is pointless — a `variant` is cheaper — so embedding is at **collection** scope and only there:
 

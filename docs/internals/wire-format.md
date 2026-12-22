@@ -68,21 +68,20 @@ Kind byte 0..127 (bit 7 is the optional flag only in a struct field's kind byte;
 | 15 | `vocab<W>` | `W` as vint, one of 1, 2, 4, 8, 16 |
 | 16 | `quant<P>` | `P` as vint (decimal places; fixed i64, width 8) |
 | 17 | `offset(base)` | `base` as ZigZag vint (logical i64; wire u32 displacement, width 4) |
-| 18 | `reverse<T>` | nested schema `T`, which must be fixed-width |
-| 19 | `vint<W>` | `W` as vint, one of 2, 4, 8 (unsigned value range) |
-| 20 | `str` | none (variable) |
-| 21 | `bytes` | none (variable) |
-| 22 | `list<T>` | nested schema `T` |
-| 23 | `map<V>` | nested schema `V` (keys are string-semantic; §4) |
-| 24 | `struct` | field count vint, struct flags byte, then fields |
-| 25 | `variant` | none |
-| 26 | `ref` | schema-vocabulary id as vint (ADR-0007) |
+| 18 | `vint<W>` | `W` as vint, one of 2, 4, 8 (unsigned value range) |
+| 19 | `str` | none (variable) |
+| 20 | `bytes` | none (variable) |
+| 21 | `list<T>` | nested schema `T` |
+| 22 | `map<V>` | nested schema `V` (keys are string-semantic; §4) |
+| 23 | `struct` | field count vint, struct flags byte, then fields |
+| 24 | `variant` | none |
+| 25 | `ref` | schema-vocabulary id as vint (ADR-0007) |
 
-**Fixed-width kinds** are 0..18 (with `T` fixed for `reverse`; width 0 for null; `vocab<W>` width W; `quant` width 8; `offset` width 4; uuid 16; fixed_bytes N). **Variable kinds** are 19..26 (`vint`, `str`, `bytes`, `list`, `map`, `struct`, `variant`, `ref` expanding to a schema whose width class applies).
+**Fixed-width kinds** are 0..17 (width 0 for null; `vocab<W>` width W; `quant` width 8; `offset` width 4; uuid 16; fixed_bytes N). **Variable kinds** are 18..25 (`vint`, `str`, `bytes`, `list`, `map`, `struct`, `variant`, `ref` expanding to a schema whose width class applies).
 
 **`struct` payload:** `field_count` (vint), `struct_flags` (one byte: bit 0 = this schema allows a root variant segment; bits 1..7 must be 0), then `field_count` fields. One field = name (`[len vint][UTF-8]`), kind byte (`optional_bit 0x80 | kind id`), then that kind's parameters/nested schema. Limits: depth 64 (`MAX_DEPTH`), duplicate field names refused, at most 64 optional fields per struct, every width/parameter valid. A struct with no declared fields and no open half is normalised to a root `variant` schema; a struct with no declared fields is not allowed to carry an open half (normalise it to root `variant`).
 
-**`ref` (26):** vint id into the caller-declared schema vocabulary (`SchemaVocabs`, ids from 1, out of band). The encoder writes the root inline and may replace nested compound nodes with refs; the decoder resolves refs anywhere including a root ref and requires the declared scope; a ref expands to a finite tree; recursion is not expressible.
+**`ref` (25):** vint id into the caller-declared schema vocabulary (`SchemaVocabs`, ids from 1, out of band). The encoder writes the root inline and may replace nested compound nodes with refs; the decoder resolves refs anywhere including a root ref and requires the declared scope; a ref expands to a finite tree; recursion is not expressible.
 
 ## 4. Map and array
 
@@ -175,7 +174,7 @@ The variant layer carries the okm value model's widthless shapes: `U8/U16/U32/U6
 A schema can embed self-describingly only at collection scope:
 
 ```text
-typed collection = [schema value: 00 + schema grammar (inline or kind 26 ref)]
+typed collection = [schema value: 00 + schema grammar (inline or kind 25 ref)]
                    [container kind byte: 0x01 array | 0x02 map]
                    [data area]
 ```
@@ -193,7 +192,7 @@ Storage documents normally carry **no schema**: the table metadata holds it (okm
 
 ## 9. Limits and refusals
 
-`MAX_DEPTH = 64` (schema tree, struct/list/map/variant nesting, ref expansion); at most 64 optional fields per struct; duplicate struct field names, duplicate resolved map keys, duplicate schema-vocabulary entries refused; non-minimal vints refused; payload lengths must be consumed exactly (trailing bytes refused); unknown variant types refused by whole-value decode (skippable by partial accessors); unknown vocab ids, id 0 in a map key, missing scope for id forms, unsupported wrapper parameters (bad vocab width, non-fixed `reverse<T>`, unknown `vint<W>` width), trailing bytes in a framed payload, and nesting past the cap are all errors.
+`MAX_DEPTH = 64` (schema tree, struct/list/map/variant nesting, ref expansion); at most 64 optional fields per struct; duplicate struct field names, duplicate resolved map keys, duplicate schema-vocabulary entries refused; non-minimal vints refused; payload lengths must be consumed exactly (trailing bytes refused); unknown variant types refused by whole-value decode (skippable by partial accessors); unknown vocab ids, id 0 in a map key, missing scope for id forms, unsupported wrapper parameters (bad vocab width, unknown `vint<W>` width), trailing bytes in a framed payload, and nesting past the cap are all errors.
 
 ## 10. Worked bytes
 
@@ -203,13 +202,13 @@ Schema for `struct { a: u32 (required), b?: str }` with open root half:
 
 ```text
 00        TAG_SCHEMA
-18        struct (kind 24)
+17        struct (kind 23)
 02        two fields
 01        struct flags: bit 0 = open root half allowed
 01 61     field a: len 1, "a"
 04        kind u32 (4)
 01 62     field b: len 1, "b"
-94        kind str (20) | optional bit 0x80
+93        kind str (19) | optional bit 0x80
 ```
 
 Document for `a = 1`, `b = "x"`, open half = variant `Null`:

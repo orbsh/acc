@@ -37,7 +37,6 @@ acc 是 okm 的值格式。okm 只管键、组织（slot/面/词典/索引 reduc
 | `vocab<W>`（W ∈ 1,2,4,8,16） | W | 无符号 BE id，指向该字段由调用方拥有的数据词表 |
 | `quant<P>` | 8 | 定点 i64（值 × 10^P） |
 | `offset(base)` | 4 | 距 schema 固定基址的 u32 位移（逻辑 i64） |
-| `reverse<T>` | T 的宽度 | 位翻转的定宽标量（有序字节里降序） |
 | `null` | 0 | 不存字节 |
 
 变长 kind：
@@ -52,7 +51,7 @@ acc 是 okm 的值格式。okm 只管键、组织（slot/面/词典/索引 reduc
 | `struct { fields }` | 命名字段、可选位图、递归文档布局（§2） |
 | `variant` | 自描述值：可作字段、list/map 元素，或根级开放半 |
 
-对 okm 值模型的覆盖：`Variant` 的 `U8` `U16` `U32` `U64` `I64` `F64` `Str` `Bytes` `Bool` `Null` `Array` `Map` 对应定宽整数 kind、`f64`、`str`、`bytes`、`bool`、`null`、`list<variant>`、`map<variant>`（schema 已知时用类型化 `list<T>`/`map<V>`）；包装类型落成 `vocab<W>`、`vint<W>`、`quant<P>`、`offset(base)`、`reverse<T>`、`uuid4`/`uuid7`、`fixed_bytes(N)`，`Vector<T>` 变成 `list<T>`。纯消费方包装（`Secret`、`Ref`/`Refs` 的键嵌入）仍留在消费方语义里，不成为 acc 的 kind。
+对 okm 值模型的覆盖：`Variant` 的 `U8` `U16` `U32` `U64` `I64` `F64` `Str` `Bytes` `Bool` `Null` `Array` `Map` 对应定宽整数 kind、`f64`、`str`、`bytes`、`bool`、`null`、`list<variant>`、`map<variant>`（schema 已知时用类型化 `list<T>`/`map<V>`）；包装类型落成 `vocab<W>`、`vint<W>`、`quant<P>`、`offset(base)`、`uuid4`/`uuid7`、`fixed_bytes(N)`，`Vector<T>` 变成 `list<T>`。纯消费方包装（`Secret`、`Ref`/`Refs` 的键嵌入）仍留在消费方语义里，不成为 acc 的 kind。排序变换（`Reverse<T>`、键前缀的符号翻转）属于键层：留在 okm 的键编码里，不进 acc 的值 schema（acc 的值不按字节序比较）。
 
 **有符号数、ZigZag、vint。** vint 是无符号变长编码（前缀单调：字节序=数值序），所以有符号值必须经一次有符号→无符号映射才能走 vint。三种映射各有取舍：**ZigZag**（`i -> (i << 1) ^ (i >> 63)`）让正负小绝对值都只占一字节、无分支，但破坏数值序——适合 `variant` 值（不是键材料），不适合有序字节；**符号翻转**（`i -> (i as uN) ^ sign_bit`）保序，但每个负数都落到范围顶端，-1 变成九字节 vint——有顺序没紧凑；**定宽二补码**则是有序 schema 字段本来就有的形态，宽度就是符号，不需要映射。决策：定宽有符号 schema 字段是二补码大端、不用 ZigZag（顺序来自宽度，键上的顺序变换由调用方键层做）；省空间的无符号字段用 `vint<uT>`；已知窗口内的有符号值用 `offset(base)` 或定宽；没有有符号 vint 字段类型。`variant` 层整数用 **vint**：无符号直接编，有符号 ZigZag 后走 vint——ZigZag 唯一保留之处，已确认（variant 值不是键材料）。
 
@@ -94,7 +93,7 @@ struct 根的文档（一个存储行，或嵌套 struct）是一串按固定顺
 
 ### 4. schema 是 acc 的值；嵌入在集合粒度
 
-schema 仍是一等 acc 值（`TAG_SCHEMA = 0` 加紧凑 kind 语法），扩展到 §1 的 kind：kind 字节空间 0..127（bit 7 仍是 struct 字段的可选标志），包装 kind 带参数，复合 kind 带嵌套 schema，struct 带字段数与名字。限制：深度 64、同 struct 内重复字段名拒收、每 struct 至多 64 个可选字段、不可递归（schema 是有限树；schema 词表引用展开后也是有限树；ADR-0007 的 kind 10 保留）。
+schema 仍是一等 acc 值（`TAG_SCHEMA = 0` 加紧凑 kind 语法），扩展到 §1 的 kind：kind 字节空间 0..127（bit 7 仍是 struct 字段的可选标志），包装 kind 带参数（`fixed_bytes(N)`、`vocab<W>`、`quant<P>`、`offset(base)`、`vint<W>`），复合 kind 带嵌套 schema，struct 带字段数与名字。限制：深度 64、同 struct 内重复字段名拒收、每 struct 至多 64 个可选字段、不可递归（schema 是有限树；schema 词表引用展开后也是有限树；schema 词表引用保留（ADR-0007），本编号里是 kind 25）。
 
 单个值在自身内部带描述它的 schema 没有意义——直接用 `variant` 更省——所以 schema 只在**集合**粒度嵌入：
 
