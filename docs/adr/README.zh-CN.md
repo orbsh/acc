@@ -16,3 +16,14 @@
 - [0012 — map 键自带形态：词表 id 或内联字符串](0012-per-entry-map-key-form.zh-CN.md)
 - [0013 — 通用值头字节携带载荷长度](0013-generic-value-head-carries-length.zh-CN.md)
 - [0014 — 存储优先的值模型：okm 的类型，一份文档布局](0014-storage-first-value-model.zh-CN.md)
+
+## 自 okm 迁入的编码决策
+
+- [0004-value-side-and-wrappers.zh-CN.md](okm/0004-value-side-and-wrappers.zh-CN.md)
+- [0012-object-model-and-field-dictionary.zh-CN.md](okm/0012-object-model-and-field-dictionary.zh-CN.md)
+- [0018-storage-values-native-not-serialized-text.zh-CN.md](okm/0018-storage-values-native-not-serialized-text.zh-CN.md)
+- [0032-vocab-categorical-values.zh-CN.md](okm/0032-vocab-categorical-values.zh-CN.md)
+- [0057-the-dynamic-segment-gets-a-block-table.zh-CN.md](okm/0057-the-dynamic-segment-gets-a-block-table.zh-CN.md)
+- [0060-the-entry-header-is-one-byte.zh-CN.md](okm/0060-the-entry-header-is-one-byte.zh-CN.md)
+- [0092-the-declared-payload-is-a-typed-column.zh-CN.md](okm/0092-the-declared-payload-is-a-typed-column.zh-CN.md)
+- [0093-value-encoding-v2-merged-acc-document.zh-CN.md](okm/0093-value-encoding-v2-merged-acc-document.zh-CN.md)

@@ -16,3 +16,14 @@
 - [0012 — A map key carries its own form: vocabulary id or inline string](0012-per-entry-map-key-form.md)
 - [0013 — The generic value head carries the payload length](0013-generic-value-head-carries-length.md)
 - [0014 — Storage-first value model: okm's types in one document layout](0014-storage-first-value-model.md)
+
+## Moved from okm (value/encoding decisions)
+
+- [0004-value-side-and-wrappers.md](okm/0004-value-side-and-wrappers.md)
+- [0012-object-model-and-field-dictionary.md](okm/0012-object-model-and-field-dictionary.md)
+- [0018-storage-values-native-not-serialized-text.md](okm/0018-storage-values-native-not-serialized-text.md)
+- [0032-vocab-categorical-values.md](okm/0032-vocab-categorical-values.md)
+- [0057-the-dynamic-segment-gets-a-block-table.md](okm/0057-the-dynamic-segment-gets-a-block-table.md)
+- [0060-the-entry-header-is-one-byte.md](okm/0060-the-entry-header-is-one-byte.md)
+- [0092-the-declared-payload-is-a-typed-column.md](okm/0092-the-declared-payload-is-a-typed-column.md)
+- [0093-value-encoding-v2-merged-acc-document.md](okm/0093-value-encoding-v2-merged-acc-document.md)
