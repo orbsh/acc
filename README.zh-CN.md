@@ -50,7 +50,7 @@ let batch = TypedRecords {
 let bytes = acc::encode_frame(&batch)?; // VERSION + schema + array kind + rows
 ```
 
-`Spec` 可以直接用字面量构造（`Spec::U32`、`Spec::List`、`Spec::Struct { fields, open }`），也可以用 JSON 描述符（`Spec::from_value`）或 JSON Schema（`Spec::from_json_schema`）；JSON 形态是交换/显示形态，不是线上形态。`TypedRecords` 的行是 JSON 对象，不是 `AccTyped` 值；`AccTyped` 类型的 schema 可以从 `T::typed_spec()` 取得，但没有把它的值转成 `TypedRecords` 行的适配器。线格式还定义了 `map` 容器（`0x02`），当前 Rust API 只暴露 array 情形（`TypedRecords`）。列没有共同类型或不需要 schema 时用无 schema 的 `Records`。两者的字节布局见 [docs/internals/wire-format.zh-CN.md](docs/internals/wire-format.zh-CN.md) §7；决策见 ADR-0014 §4。
+`Spec` 可以直接用字面量构造（`Spec::U32`、`Spec::List`、`Spec::Struct { fields, open }`），也可以用 JSON 描述符（`Spec::from_value`）或 JSON Schema（`Spec::from_json_schema`）；JSON 形态是交换/显示形态，不是线上形态。描述符语法有专门参考：[docs/schema-descriptor.zh-CN.md](docs/schema-descriptor.zh-CN.md)。`TypedRecords` 的行是 JSON 对象，不是 `AccTyped` 值；`AccTyped` 类型的 schema 可以从 `T::typed_spec()` 取得，但没有把它的值转成 `TypedRecords` 行的适配器。线格式还定义了 `map` 容器（`0x02`），当前 Rust API 只暴露 array 情形（`TypedRecords`）。列没有共同类型或不需要 schema 时用无 schema 的 `Records`。两者的字节布局见 [docs/internals/wire-format.zh-CN.md](docs/internals/wire-format.zh-CN.md) §7；决策见 ADR-0014 §4。
 
 ## 想法
 
