@@ -2,7 +2,7 @@
 
 > **Languages:** [English](value-codec.md) (primary) · [中文](value-codec.zh-CN.md)
 
-本文是机制与实现细节文档：acc 各层背后的字节布局——两套字节空间（值层 tag 与 schema kind 字节）、schema 树及其定义形态、schema 驱动路径上的 tag-free 单元格、经 `Spec::Dynamic` 暴露的通用值层，以及词表键 map 表面。文中以 okm v2（一行一份合并 acc 文档，schema 存在元数据面）作为带外 schema 与 `Dynamic` 的参照消费者，并把退役的 okm 动态段 nTLV 与 acc 的嵌套值布局作对比。决策记录在 [docs/adr](../adr/README.zh-CN.md)（ADR-0002 至 ADR-0011）；代码在 `crates/acc/src/{lib,typed,access,schema_vocab,vocab,value}.rs`；线上 `VERSION = 9`。
+**状态：** `VERSION` 9 现行实现说明——今天 `crates/acc` 读写的就是这些字节。目标格式（存储优先值模型，`VERSION` 10，ADR-0014）的规范在 [wire-format.zh-CN.md](wire-format.zh-CN.md)；两者不一致处，本页只描述旧的 v9 字节，目标格式以 wire-format 为准。共用的机制（vint 编码、分层词汇）在 wire-format 里，本页只链接不重复；本页保留 v9 专有的布局、okm v2 参照消费者以及 v9 时代的设计分析。v10 落地后本页退役。决策记录在 [docs/adr](../adr/README.zh-CN.md)（ADR-0002 至 ADR-0011）；代码在 `crates/acc/src/{lib,typed,access,schema_vocab,vocab,value}.rs`。
 
 ## 两套字节空间
 
@@ -46,15 +46,15 @@ acc 有两套独立的一字节空间，不能混：通用值层的**值 tag**�
 
 schema 树上强制执行的限制：嵌套深度 64（`MAX_DEPTH`）、同一 struct 内重复字段名拒收、每个 struct 最多 64 个可选字段（presence bitmap 是 `u64`）。嵌套 schema 是有限树，不是引用图——递归类型不可表达；kind 10 的 ref 展开后是有限树。
 
-### varint
+### varint（v9 对 `vint` 的称呼）
 
-整个格式共用一种无符号 varint（[ADR-0011](../adr/0011-one-prefix-monotonic-varint.zh-CN.md)，也是 okm 的 `VarInt<T>` 布局）：宽度 `w` 为 1..=9 字节，由首字节的前导 1 给出（`w-1` 个 1 后接 0 终止；`w = 9` 是 `0xFF` 后接完整 8 字节大端 `u64`）。载荷在宽度内为大端；到 `w = 8` 为止与 LEB128 的范围一致，`w = 9` 覆盖全部 64 位。`128 = [0x80, 0x80]`、`1000 = [0x83, 0xE8]`、`u64::MAX` 是 `0xFF` 开头的 9 字节。非最小宽度拒收（`Error::OverlongVarint`）。ZigZag 先把有符号值映射为无符号，再走同一布局。
+v9 使用 [wire-format.zh-CN.md §2](wire-format.zh-CN.md) 规定的无符号前缀单调编码（那里叫 `vint`；v9 代码和本页叫 `varint`，[ADR-0011](../adr/0011-one-prefix-monotonic-varint.zh-CN.md)）：宽度由前导 1 给出、1..=9 字节，载荷大端，非最小宽度拒收（`Error::OverlongVarint`），有符号值先做 ZigZag 再走同一布局。v10 落地时字节不变，只改名。
 
 ## schema 树与定义形态
 
 `Spec` 永远是一棵自包含的树。线上类型不出现名字：根 schema 内联写出，嵌套的 `Spec::Struct` 可以直接作为字段类型（kind 9）、放在 list（kind 7）或 map（kind 8）里面，或作为可选字段——普通嵌套 struct 不需要套一层 list/map。`TypedRecords` 另外要求顶层 schema 是 `struct`；带外 spec API（`encode_with_spec` / `decode_with_spec`、`encode_value_with_spec` / `decode_value_with_spec`）接受任意根，包括 `Spec::Dynamic`。
 
-"事先定义好"是调用方一侧的行为，不是线上特性：调用方在代码里构造一次 `Spec`，或存到带外位置，在 encode/decode 时传入。okm v2 把每张表的根存一次在元数据面（`acc_schema`，序列化的 `SchemaVocab`；作用域 `VocabId(1)`，条目 1 是根），并用 `encode_value_with_spec` 以原生 `acc::Value` 货币编码行。同一棵树内复用，可以用调用方声明的 `SchemaVocab` 把 varint id 映射到 compound `Spec` 树：`Spec::encode_with_schema_vocab` 根保持内联，只把匹配表项的嵌套 compound 节点替换成 2 字节 ref（`0x0a + varint id`，可选是 `0x8a + varint id`）；解码器在任意位置解析 ref，并接受外来生产者写的根 ref（[ADR-0007](../adr/0007-schema-references-use-a-schema-vocabulary.zh-CN.md)）。ref 需要已声明的作用域；schema 词表与 map 键词表是两个命名空间。全内联仍是完全自描述的形态，两种形态都表达不了递归。
+"事先定义好"是调用方一侧的行为，不是线上特性：调用方在代码里构造一次 `Spec`，或存到带外位置，在 encode/decode 时传入。okm v2 把每张表的根存一次在元数据面（`acc_schema`，序列化的 `SchemaVocab`；作用域 `VocabId(1)`，条目 1 是根），并用 `encode_value_with_spec` 以原生 `acc::Value` 货币编码行。在同一棵树内复用，可以用调用方声明的 `SchemaVocab` 把 varint id 映射到 compound `Spec` 树：`Spec::encode_with_schema_vocab` 根保持内联，只把匹配表项的嵌套 compound 节点替换成 ref（`0x0a + varint id`，可选是 `0x8a + varint id`；小 id 共两字节）；解码器在任意位置解析 ref，并接受外来生产者写的根 ref（[ADR-0007](../adr/0007-schema-references-use-a-schema-vocabulary.zh-CN.md)）。ref 需要已声明的作用域；schema 词表与 map 键词表是两个命名空间。全内联仍是完全自描述的形态，两种形态都表达不了递归。
 
 形状可变的场景，不是靠"在某个字段上临时内联一个 struct 定义"来表达的：根 schema 对整批或整张表固定。逐行变化用 `Spec::Dynamic` 格（schema 记录 `dyn`，每个值自带 tag）。逐表变化则是每张表各有自己的根 `Spec`。
 
@@ -108,7 +108,9 @@ acc 不保留"map 是 nTLV 列表"这条类型规则。map 有自己的 tag（`T
 
 另一个 okm crate 保留了另一种 nTLV：`okm-series`（okm ADR-0046）的 body 是 `[tag varint][kind u8][payload]`，由记录长度定界，kind 为 `0 Bytes, 1 Str, 2 U64, 3 I64, 4 F64`，字符串字典分档用 kind `16 + k`；那既不是退役的动态段，也不是 acc。
 
-## 两种设计的对比：嵌套方式与独立帧长
+## 两种设计的对比：嵌套方式与独立帧长（v9 时代分析）
+
+下面的对比与结论描述的是 v9 的字节；目标 v10 保留封闭 tag/版本纪律，但采用了带长度的头字节（`len << 4 | type`）、带 `payload_len` 框的容器与嵌套 struct，以及有长度定界的子树（[ADR-0013](../adr/0013-generic-value-head-carries-length.zh-CN.md)、[wire-format.zh-CN.md](wire-format.zh-CN.md) §5–§6）。
 
 ### 嵌套方式
 
@@ -131,7 +133,7 @@ acc 没有第二个区域：嵌套是单条字节流里的深度优先。容器�
 
 旧段给每个叶子条目存了长度（head 字节里 3 位，到 7 或以上转义成 varint；定宽的 `Bool`/`Null`/`F64` 不用，类型就是长度）。composite 没有长度：由块的 `count` 界定。存下来的长度换来三件事——未知类型可以跳过（`pos += len`）、逐条目可检测截断、读者能只靠头部算术到达第 k 个字段而不解码 body。代价是长度字段占的字节数（以及写侧的一次尺寸计算，或预留/回填字节）。
 
-acc 在任何地方都不存独立帧长。每种 kind 按自己的规则自定界：`str`/`bytes` 带自己的载荷长度 varint，容器带元素数，varint 在首字节带宽度，定宽标量宽度已知，`null`/`bool` 没有载荷。这笔交易是明文的：逐值头部字节更少，没有可能与 body 不一致的长度；换来的是子树不遍历就无法跳过、未知 tag 必须拒绝而不是忽略、新增通用 kind 意味着新增 tag 并升线上版本（tag 集合封闭），截断由遍历读尽字节来报告（加上非最小 varint 拒收），而不是由存储的长度检查来报告。元素数仍要求写头部时知道元素个数——不知道个数的流式写者必须缓冲子节点，这与旧的存长度是同一个约束。
+v9 的 acc 在任何地方都不存独立帧长（目标 v10 有意改变这一点：头字节 / 格 `payload_len`，见本节开头的范围说明）。每种 kind 按自己的规则自定界：`str`/`bytes` 带自己的载荷长度 varint，容器带元素数，varint 在首字节带宽度，定宽标量宽度已知，`null`/`bool` 没有载荷。这笔交易是明文的：逐值头部字节更少，没有可能与 body 不一致的长度；换来的是子树不遍历就无法跳过、未知 tag 必须拒绝而不是忽略、新增通用 kind 意味着新增 tag 并升线上版本（tag 集合封闭），截断由遍历读尽字节来报告（加上非最小 varint 拒收），而不是由存储的长度检查来报告。元素数仍要求写头部时知道元素个数——不知道个数的流式写者必须缓冲子节点，这与旧的存长度是同一个约束。
 
 ### 哪一个有优势
 
@@ -139,7 +141,9 @@ acc 在任何地方都不存独立帧长。每种 kind 按自己的规则自定�
 
 acc 选择的真实代价是头部局部性：在大的 `Dynamic` 文档里，要走到靠后的条目必须走过前面条目的载荷（带长度前缀的值在知道 tag 后可以按长度算术跳过，但容器要按 count 走），而且头部散在 body 之间——正是 okm ADR-0057 建块表要解决的问题。这个代价只落在文档的开放部分；声明字段不在通用值层里，而需要无 schema 随机访问的开放数据存储用的是错误的层。okm 自己迁到合并 acc 文档（声明 `Bytes` 格加一个 `Dynamic` 格或根）之后，整个值都是开放数据——旧设计最强的那种情形——也随之消失。
 
-### 值 tag 为什么占一整字节
+### 值 tag 为什么占一整字节（v9 的论证）
+
+仅 v9 的论证：目标 v10 确实走了头字节路线，把 `len << 4 | type` 拼进一个字节（[ADR-0013](../adr/0013-generic-value-head-carries-length.zh-CN.md)）。
 
 旧的 okm head 字节确实把 4 位 type 与 3 位 len 和一个 composite 位拼在一起（okm ADR-0060），所以原则上可以拼——但那是在 acc 不具备的约束下。acc 通用值层里，紧跟 tag 的载荷首字节对 `int`、`uint`、`str`、`bytes`、`array`、`map` 来说被前缀单调 varint 占着（宽度 1..9；`u64::MAX` 以 `0xFF` 开头，八位全是宽度），`float` 以原始尾数位开头，`null`/`bool` 根本没有载荷。4 位 tag 无法共用那个字节，除非把统一 varint 换成第二套长度编码（CBOR 式 head 字节）。tag 集合也已占用 16 个值中的 12 个，并且长过三次（v5、v6、v8）；带 tag 的格也不是热路径——schema 驱动的行按设计是 tag-free 的。整字节 tag 让规则保持统一：读一字节、分派、然后原样读载荷自己的编码。
 

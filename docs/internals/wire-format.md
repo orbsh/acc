@@ -2,7 +2,7 @@
 
 > **Languages:** English (primary) · [中文](wire-format.zh-CN.md)
 
-**Status:** normative reference for the ADR-0014 target format (storage-first value model; implementation pending, wire `VERSION` 10). Until that lands, the v9 format in [value-codec.md](value-codec.md) is what the code writes and reads. This page is the single place for the byte layout and encoding rules; decisions and their rationale live in [ADR-0014](../adr/0014-storage-first-value-model.md) and the ADRs it absorbs (0012, 0013) and references (0003, 0006, 0007, 0008, 0009, 0011).
+**Status:** normative reference for the ADR-0014 target format (storage-first value model; implementation pending, wire `VERSION` 10). Until that lands, the v9 format in [value-codec.md](value-codec.md) is what the code writes and reads. This page is the single normative place for the target format's byte layout and encoding rules; decisions and their rationale live in [ADR-0014](../adr/0014-storage-first-value-model.md) and the ADRs it absorbs (0012, 0013) and references (0003, 0006, 0007, 0008, 0009, 0011).
 
 ## 1. Vocabulary and layers
 
