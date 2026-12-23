@@ -155,6 +155,12 @@ impl Writer {
         Self { buf: Vec::new() }
     }
 
+    /// Adopt an existing buffer (cleared) so a loop that emits many frames reuses one allocation.
+    pub fn with_buffer(mut buf: Vec<u8>) -> Self {
+        buf.clear();
+        Self { buf }
+    }
+
     pub fn into_vec(self) -> Vec<u8> {
         self.buf
     }
