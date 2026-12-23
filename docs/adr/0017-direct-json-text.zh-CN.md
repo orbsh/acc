@@ -6,9 +6,7 @@
 
 ## Context
 
-JSON 边界（`encode_value_bytes` / `decode_value_bytes`、`encode_value_bytes_with_vocab` / `decode_value_bytes_with_vocab`）吃 `serde_json::Value`：JSON 文本先解析成 serde 树，然后 variant 编码器因为 serde 节点不携带编码长度，还要对树做一遍 sizing。对一边是 JSON 文本、另一边是 acc variant 字节的跨语言边界（脚本帧 payload、addon delta）来说，这两棵中间树全是税：文本 → serde 树 → sizing 扫描 → 字节，回来是字节 → 树 → 文本。
-
-ADR-0015 决策 5 记录了此前的裁决：JSON 不是主路径，不计划 schema 感知的 JSON 文本解析器，也不绕过 `serde_json`；那次工作的 “direct JSON paths” 仍吃 `serde_json::Value`，只是跳过了 `acc::Value`。
+JSON 文本是嵌入运行时的跨语言边界：aura 的 steel、lua 载体以及其他没有 acc SDK 的语言保持 JSON 形状的值模型，让嵌入语言保持简单。这条边界值得直转，而不是绕两棵值树。基于树的 JSON 边界（`encode_value_bytes` / `decode_value_bytes`、`encode_value_bytes_with_vocab` / `decode_value_bytes_with_vocab`）吃 `serde_json::Value`：JSON 文本先解析成 serde 树，然后 variant 编码器因为 serde 节点不携带编码长度，还要对树做一遍 sizing。对一边是 JSON 文本、另一边是 acc variant 字节的边界（脚本帧 payload、addon delta）来说，这两棵中间树全是税：文本 → serde 树 → sizing 扫描 → 字节，回来是字节 → 树 → 文本。
 
 ## Decision
 
@@ -17,7 +15,7 @@ ADR-0015 决策 5 记录了此前的裁决：JSON 不是主路径，不计划 sc
 - `encode_value_json(text: &str) -> Result<Vec<u8>, Error>` 和 `encode_value_json_with_vocab(text, &Vocabs, VocabId)` 用一趟递归下降解析 JSON 文本，直接把 variant 字节写进 `Writer`。每个容器预留一字节的 variant 头，子节点直接写在后面，容器闭合时由 `finish_variant_head` 填入 payload 长度——payload ≥15 字节时把 payload 整体右移一次插入 escape vint（与 ADR-0015 相同的一字节乐观回填）。不建 `serde_json::Value` 树、不建 `acc::Value` 树、没有第二遍 sizing。
 - `decode_value_json(bytes: &[u8]) -> Result<String, Error>` 和 `decode_value_json_with_vocab(bytes, &Vocabs, VocabId)` 遍历 variant 字节直接写出 JSON 文本：边界规则与树路径一致（超出 JSON 安全范围的整数写十进制字符串、非有限浮点拒绝、variant bytes 写 `acc:<base64>` 字符串、旧的 `acc:` 与 ≥16 位十进制整数字符串规则、vocabulary key id），不建中间值树。
 - JSON 文本里的重复对象键被直编器拒绝（二进制解码器与 `acc::Value` 编码器本来就拒绝）；不复制 serde 树路径的 last-wins 行为。
-- schema 感知/typed 的 JSON 边界（`encode_with_spec` / `decode_with_spec`、`TypedRecords`）不变，其直文本路径留待以后。ADR-0015 的批注更新为 variant 文本路径已存在。
+- schema 感知/typed 的 JSON 边界（`encode_with_spec` / `decode_with_spec`、`TypedRecords`）保留树转换；这份直文本契约是嵌入语言边界使用的 variant 层。
 
 ## Consequences
 
