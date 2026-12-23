@@ -1,8 +1,8 @@
-# 0017 — Direct JSON text ↔ acc variant bytes
+# 0017 — Direct JSON text ↔ acc bytes
 
 > **Languages:** English (primary) · [中文](0017-direct-json-text.zh-CN.md)
 
-**Status:** Accepted (2026-12-23) — landed in `crates/acc/src/json_text.rs` (`encode_value_json`, `encode_value_json_with_vocab`, `decode_value_json`, `decode_value_json_with_vocab`) and `Writer::reserve_variant_head` / `finish_variant_head`; tests in the module. No wire change; `VERSION` stays 10.
+**Status:** Accepted (2026-12-23) — landed in `crates/acc/src/json_text.rs` (`encode_value_json` / `decode_value_json` with vocab variants for the schema-less variant layer, `encode_json_with_spec` / `decode_json_with_spec` for every `Spec` shape) and `Writer::reserve_variant_head` / `finish_variant_head`; tests in the module (`schema_text_tests` for schema parity). No wire change; `VERSION` stays 10.
 
 ## Context
 
@@ -10,15 +10,15 @@ JSON text is the cross-language boundary for embedded runtimes: aura's steel and
 
 ## Decision
 
-Add direct text ↔ variant-byte entry points:
+Add direct text ↔ acc-byte entry points at both the schema-less variant layer and every `Spec` shape:
 
 - `encode_value_json(text: &str) -> Result<Vec<u8>, Error>` and `encode_value_json_with_vocab(text, &Vocabs, VocabId)` parse the JSON text in one recursive pass and write variant bytes straight into the `Writer`. Every container reserves one byte for its variant head, children write behind it, and `finish_variant_head` fills the payload length when the container closes — shifting the payload once to insert the escape vint when the payload is 15 bytes or longer (the same one-byte optimistic backfill as ADR-0015). No `serde_json::Value` tree, no `acc::Value` tree, no second sizing pass.
 - `decode_value_json(bytes: &[u8]) -> Result<String, Error>` and `decode_value_json_with_vocab(bytes, &Vocabs, VocabId)` walk the variant bytes and write JSON text directly: the same boundary rules as the tree path (integers outside JSON's safe range as decimal strings, non-finite floats refused, variant bytes as `acc:<base64>` strings, legacy `acc:` and ≥16-char decimal-int string handling, vocabulary key ids), no intermediate value tree.
 - Duplicate object keys in JSON text are refused by the direct encoder (the binary decoder and acc::Value encoder already refuse them); the serde tree path's last-wins behaviour is not reproduced.
-- The direct-text contract is schema-guided, not variant-only: `Spec` decides the JSON spelling for every shape — static and optional fields, a declared `variant` field, a root `variant`, and a `Struct { open: true }` document with its root variant segment. The schema-less variant layer is only the `Spec::Variant` subset. The tree-based schema APIs (`encode_with_spec` / `decode_with_spec`, `TypedRecords`) define the boundary rules for these shapes; the direct path covers the same shapes rather than stopping at a root variant.
+- Schema-guided entry points `encode_json_with_spec(spec, text, vocab) -> Result<Vec<u8>, Error>` and `decode_json_with_spec(spec, bytes, vocab) -> Result<String, Error>` cover every `Spec` shape — static and optional fields, a declared `variant` field, a root `variant`, and a `Struct { open: true }` document with its root variant segment; the schema-less variant layer is only the `Spec::Variant` subset. The tree-based schema APIs (`encode_with_spec` / `decode_with_spec`, `TypedRecords`) define the boundary rules; the direct path matches their bytes and JSON text. The encoder parses each struct object into per-field encoded buffers (or open-variant values) and assembles the document in its wire layout (fixed, flags/bitmap, optional fixed, open root variant segment, variable cells); list/map/struct payload lengths backfill at container close, with no value tree and no sizing traversal.
 
 ## Consequences
 
-- Wire bytes and decoded JSON text match the tree path on every input the tree path accepts (parity tests in `json_text::tests`, including the boundary-rule cases and vocabulary keys); only duplicate-key JSON differs by being refused.
+- Wire bytes and decoded JSON text match the tree path on every input the tree path accepts (parity tests in `json_text::tests`, including the boundary-rule cases and vocabulary keys, and `schema_text_tests` covering static/optional/variant fields, root variants, open documents and nested struct cells); only duplicate-key JSON differs by being refused.
 - Callers that already hold JSON text skip both intermediate trees and the sizing traversal; a payload's per-container length is known when the container closes rather than recomputed by its ancestors.
 - Decoding still formats floats through `serde_json::Number` for serde_json-identical float text; there is no serde tree and no serde impl call.

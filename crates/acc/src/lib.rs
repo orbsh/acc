@@ -47,8 +47,8 @@ use std::fmt;
 mod access;
 mod json_schema;
 pub use json_text::{
-    decode_value_json, decode_value_json_with_vocab, encode_value_json,
-    encode_value_json_with_vocab,
+    decode_json_with_spec, decode_value_json, decode_value_json_with_vocab, encode_json_with_spec,
+    encode_value_json, encode_value_json_with_vocab,
 };
 mod json_text;
 mod schema_vocab;

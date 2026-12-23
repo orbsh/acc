@@ -1,8 +1,8 @@
-# 0017 — JSON 文本与 acc variant 字节直接互转
+# 0017 — JSON 文本与 acc 字节直接互转
 
 > **语言：** [English](0017-direct-json-text.md)（主） · 中文
 
-**状态：** Accepted（2026-12-23）— 落在 `crates/acc/src/json_text.rs`（`encode_value_json`、`encode_value_json_with_vocab`、`decode_value_json`、`decode_value_json_with_vocab`）和 `Writer::reserve_variant_head` / `finish_variant_head`；测试在该模块内。不改线格式，`VERSION` 仍为 10。
+**状态：** Accepted（2026-12-23）— 落在 `crates/acc/src/json_text.rs`（schema-less variant 层用 `encode_value_json` / `decode_value_json` 及带 vocab 版本，覆盖每一种 `Spec` 形状用 `encode_json_with_spec` / `decode_json_with_spec`）和 `Writer::reserve_variant_head` / `finish_variant_head`；测试在该模块内（schema 一致性见 `schema_text_tests`）。不改线格式，`VERSION` 仍为 10。
 
 ## Context
 
@@ -10,15 +10,15 @@ JSON 文本是嵌入运行时的跨语言边界：aura 的 steel、lua 载体以
 
 ## Decision
 
-新增直接的文本 ↔ variant 字节入口：
+在 schema-less variant 层和每一种 `Spec` 形状上都新增直接的文本 ↔ acc 字节入口：
 
 - `encode_value_json(text: &str) -> Result<Vec<u8>, Error>` 和 `encode_value_json_with_vocab(text, &Vocabs, VocabId)` 用一趟递归下降解析 JSON 文本，直接把 variant 字节写进 `Writer`。每个容器预留一字节的 variant 头，子节点直接写在后面，容器闭合时由 `finish_variant_head` 填入 payload 长度——payload ≥15 字节时把 payload 整体右移一次插入 escape vint（与 ADR-0015 相同的一字节乐观回填）。不建 `serde_json::Value` 树、不建 `acc::Value` 树、没有第二遍 sizing。
 - `decode_value_json(bytes: &[u8]) -> Result<String, Error>` 和 `decode_value_json_with_vocab(bytes, &Vocabs, VocabId)` 遍历 variant 字节直接写出 JSON 文本：边界规则与树路径一致（超出 JSON 安全范围的整数写十进制字符串、非有限浮点拒绝、variant bytes 写 `acc:<base64>` 字符串、旧的 `acc:` 与 ≥16 位十进制整数字符串规则、vocabulary key id），不建中间值树。
 - JSON 文本里的重复对象键被直编器拒绝（二进制解码器与 `acc::Value` 编码器本来就拒绝）；不复制 serde 树路径的 last-wins 行为。
-- 这份直文本契约是按 schema 走的，不只限 variant：`Spec` 决定每一种形状的 JSON 拼写——静态字段与 optional 字段、声明为 `variant` 的字段、根 `variant`，以及带根 variant 段的 `Struct { open: true }` 文档。schema-less 的 variant 层只是 `Spec::Variant` 这个子集。基于树的 schema API（`encode_with_spec` / `decode_with_spec`、`TypedRecords`）为这些形状定义边界规则；直文本路径要覆盖同样的形状，不能停在根 variant。
+- schema 引导入口 `encode_json_with_spec(spec, text, vocab) -> Result<Vec<u8>, Error>` 和 `decode_json_with_spec(spec, bytes, vocab) -> Result<String, Error>` 覆盖每一种 `Spec` 形状——静态字段与 optional 字段、声明为 `variant` 的字段、根 `variant`，以及带根 variant 段的 `Struct { open: true }` 文档；schema-less 的 variant 层只是 `Spec::Variant` 这个子集。基于树的 schema API（`encode_with_spec` / `decode_with_spec`、`TypedRecords`）定义边界规则；直路径的字节与 JSON 文本和它们一致。编码器把 struct 对象解析成逐字段的已编码缓冲（open 字段是 variant 值），再按线格式布局拼装文档（fixed、flags/bitmap、optional fixed、open root variant segment、variable cells）；list/map/struct 的 payload 长度在容器闭合时回填，不建值树、不做 sizing 遍历。
 
 ## Consequences
 
-- 树路径接受的所有输入，直路径的字节与解码出的 JSON 文本都一致（`json_text::tests` 的一致性测试覆盖边界规则与 vocabulary 键）；只差重复键 JSON 被拒绝。
+- 树路径接受的所有输入，直路径的字节与解码出的 JSON 文本都一致（`json_text::tests` 的一致性测试覆盖边界规则与 vocabulary 键，`schema_text_tests` 覆盖静态/optional/variant 字段、根 variant、open 文档和嵌套 struct cell）；只差重复键 JSON 被拒绝。
 - 已经持有 JSON 文本的调用方省掉两棵中间树和 sizing 遍历；每个容器的长度在容器闭合时就知道，不需要祖先再重算。
 - 解码的浮点文本仍借 `serde_json::Number` 保持与 serde_json 一致；没有 serde 树，也不调用 serde impl。

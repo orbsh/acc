@@ -2085,12 +2085,16 @@ pub fn decode_value_with_spec(
     Ok(value)
 }
 
-fn encode_json_fixed_cell(spec: &Spec, value: &JsonValue, w: &mut Writer) -> Result<(), Error> {
+pub(crate) fn encode_json_fixed_cell(
+    spec: &Spec,
+    value: &JsonValue,
+    w: &mut Writer,
+) -> Result<(), Error> {
     let native = json_to_native_spec(spec, value)?;
     encode_fixed_cell(spec, &native, w)
 }
 
-fn decode_json_fixed_cell(spec: &Spec, r: &mut Reader<'_>) -> Result<JsonValue, Error> {
+pub(crate) fn decode_json_fixed_cell(spec: &Spec, r: &mut Reader<'_>) -> Result<JsonValue, Error> {
     let native = decode_fixed_cell(spec, r)?;
     native_to_json_spec(spec, &native)
 }

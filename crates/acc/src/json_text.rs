@@ -11,9 +11,13 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
+use crate::typed::{
+    Field, Spec, decode_json_fixed_cell, encode_json_fixed_cell, fixed_width, is_variable,
+    json_to_native_spec, validate_spec,
+};
 use crate::{
-    Error, MAX_DEPTH, Reader, Vocabs, VocabId, V_ARRAY, V_BOOL, V_BYTES, V_F64, V_INT, V_MAP,
-    V_NULL, V_STR, V_UINT, Writer, base64_decode, base64_encode, decode_map_key, encode_map_key,
+    Error, MAX_DEPTH, Reader, V_ARRAY, V_BOOL, V_BYTES, V_F64, V_INT, V_MAP, V_NULL, V_STR, V_UINT,
+    VocabId, Vocabs, Writer, base64_decode, base64_encode, decode_map_key, encode_map_key,
     parse_large_int_text, varint_len, vocab::scope_error, zigzag,
 };
 
@@ -72,6 +76,676 @@ fn decode_bytes(bytes: &[u8], vocab: Option<&crate::Vocab>) -> Result<String, Er
     decode_value(&mut r, &mut out, 1, vocab)?;
     r.finish()?;
     Ok(out)
+}
+
+/// Parse JSON text straight into schema-guided acc bytes (no `serde_json::Value` tree, no
+/// `acc::Value` tree, no sizing traversal). Every `Spec` shape is covered: static and optional
+/// fields, declared `variant` fields, a root `variant`, and an open struct document with its root
+/// variant segment.
+pub fn encode_json_with_spec(
+    spec: &Spec,
+    text: &str,
+    vocab: Option<&crate::Vocab>,
+) -> Result<Vec<u8>, Error> {
+    validate_spec(spec)?;
+    let mut parser = Parser {
+        src: text.as_bytes(),
+        pos: 0,
+    };
+    let mut w = Writer::new();
+    parser.skip_ws();
+    match spec {
+        Spec::Struct { fields, open } => {
+            let parts = parse_struct_parts(&mut parser, fields, *open, 1, vocab)?;
+            write_struct_doc(fields, *open, &parts, &mut w, vocab)?;
+        }
+        _ => parse_spec_cell(&mut parser, spec, &mut w, 1, vocab)?,
+    }
+    parser.skip_ws();
+    if parser.pos != parser.src.len() {
+        return Err(Error::Value(format!(
+            "json text: trailing characters after value at byte {}",
+            parser.pos
+        )));
+    }
+    Ok(w.into_vec())
+}
+
+/// Decode schema-guided acc bytes straight to JSON text (no intermediate value tree).
+pub fn decode_json_with_spec(
+    spec: &Spec,
+    bytes: &[u8],
+    vocab: Option<&crate::Vocab>,
+) -> Result<String, Error> {
+    validate_spec(spec)?;
+    let mut r = Reader::new(bytes);
+    let mut out = String::with_capacity(bytes.len().saturating_add(16));
+    match spec {
+        Spec::Struct { fields, open } => {
+            decode_struct_doc(&mut r, fields, *open, &mut out, 1, vocab)?
+        }
+        _ => decode_spec_cell(&mut r, spec, &mut out, 1, vocab)?,
+    }
+    r.finish()?;
+    Ok(out)
+}
+
+fn parse_scalar_json(p: &mut Parser<'_>) -> Result<serde_json::Value, Error> {
+    p.skip_ws();
+    match p.peek() {
+        Some(b'n') => {
+            p.expect_word(b"null")?;
+            Ok(serde_json::Value::Null)
+        }
+        Some(b't') => {
+            p.expect_word(b"true")?;
+            Ok(serde_json::Value::Bool(true))
+        }
+        Some(b'f') => {
+            p.expect_word(b"false")?;
+            Ok(serde_json::Value::Bool(false))
+        }
+        Some(b'"') => Ok(serde_json::Value::String(p.parse_string()?)),
+        Some(b'-' | b'0'..=b'9') => {
+            let token = p.parse_number_token()?;
+            let n = if token.bytes().any(|b| matches!(b, b'.' | b'e' | b'E')) {
+                let f = token
+                    .parse::<f64>()
+                    .map_err(|_| Error::Value(format!("json text: invalid float {token:?}")))?;
+                if !f.is_finite() {
+                    return Err(Error::Value("variant: non-finite float".into()));
+                }
+                serde_json::Number::from_f64(f)
+                    .ok_or_else(|| Error::Value("variant: non-finite float".into()))?
+            } else if let Ok(i) = token.parse::<i64>() {
+                serde_json::Number::from(i)
+            } else if let Ok(u) = token.parse::<u64>() {
+                serde_json::Number::from(u)
+            } else {
+                return Err(Error::Value(format!(
+                    "json text: number {token:?} is out of range"
+                )));
+            };
+            Ok(serde_json::Value::Number(n))
+        }
+        Some(other) => Err(Error::Value(format!(
+            "json text: expected a scalar value, got {:?} at byte {}",
+            other as char, p.pos
+        ))),
+        None => Err(Error::Value("json text: unexpected end of input".into())),
+    }
+}
+
+fn parse_spec_cell(
+    p: &mut Parser<'_>,
+    spec: &Spec,
+    w: &mut Writer,
+    depth: usize,
+    vocab: Option<&crate::Vocab>,
+) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!("nesting exceeds {MAX_DEPTH}")));
+    }
+    if fixed_width(spec).is_some() {
+        let scalar = parse_scalar_json(p)?;
+        return encode_json_fixed_cell(spec, &scalar, w);
+    }
+    match spec {
+        Spec::Str => {
+            let scalar = parse_scalar_json(p)?;
+            let serde_json::Value::String(s) = scalar else {
+                return Err(Error::Value("expected a string".into()));
+            };
+            w.put_usize(s.len());
+            w.put_raw(s.as_bytes());
+            Ok(())
+        }
+        Spec::Bytes => {
+            let scalar = parse_scalar_json(p)?;
+            let value = json_to_native_spec(spec, &scalar)?;
+            let crate::Value::Bytes(b) = value else {
+                return Err(Error::Value("expected bytes".into()));
+            };
+            w.put_usize(b.len());
+            w.put_raw(&b);
+            Ok(())
+        }
+        Spec::Vint(width) => {
+            let scalar = parse_scalar_json(p)?;
+            let value = json_to_native_spec(spec, &scalar)?;
+            let crate::Value::Uint(u) = value else {
+                return Err(Error::Value("expected an unsigned integer".into()));
+            };
+            let bits = (*width as u32) * 8;
+            if bits < 64 && u >= (1u64 << bits) {
+                return Err(Error::Value(format!("vint<{width}> out of range")));
+            }
+            w.put_varint(u);
+            Ok(())
+        }
+        Spec::List(inner) => {
+            p.skip_ws();
+            p.expect(b'[')?;
+            let fixed = fixed_width(inner);
+            if fixed == Some(0) {
+                return Err(Error::Value(
+                    "list<null> has no per-element width to count elements".into(),
+                ));
+            }
+            let pos = w.reserve_payload_len();
+            p.skip_ws();
+            if p.peek() == Some(b']') {
+                p.pos += 1;
+            } else {
+                loop {
+                    parse_spec_cell(p, inner, w, depth + 1, vocab)?;
+                    p.skip_ws();
+                    match p.bump() {
+                        Some(b',') => continue,
+                        Some(b']') => break,
+                        _ => {
+                            return Err(Error::Value(format!(
+                                "json text: expected ',' or ']' at byte {}",
+                                p.pos
+                            )));
+                        }
+                    }
+                }
+            }
+            w.finish_payload_len(pos)?;
+            Ok(())
+        }
+        Spec::Map(inner) => {
+            p.skip_ws();
+            p.expect(b'{')?;
+            let pos = w.reserve_payload_len();
+            let mut seen: HashSet<String> = HashSet::new();
+            p.skip_ws();
+            if p.peek() == Some(b'}') {
+                p.pos += 1;
+            } else {
+                loop {
+                    p.skip_ws();
+                    if p.peek() != Some(b'"') {
+                        return Err(Error::Value(format!(
+                            "json text: expected object key at byte {}",
+                            p.pos
+                        )));
+                    }
+                    let key = p.parse_string()?;
+                    if !seen.insert(key.clone()) {
+                        return Err(Error::Value(format!("duplicate map key {key:?}")));
+                    }
+                    p.skip_ws();
+                    p.expect(b':')?;
+                    encode_map_key(&key, w, vocab);
+                    parse_spec_cell(p, inner, w, depth + 1, vocab)?;
+                    p.skip_ws();
+                    match p.bump() {
+                        Some(b',') => continue,
+                        Some(b'}') => break,
+                        _ => {
+                            return Err(Error::Value(format!(
+                                "json text: expected ',' or '}}' at byte {}",
+                                p.pos
+                            )));
+                        }
+                    }
+                }
+            }
+            w.finish_payload_len(pos)?;
+            Ok(())
+        }
+        Spec::Struct { fields, open } => {
+            let parts = parse_struct_parts(p, fields, *open, depth + 1, vocab)?;
+            let pos = w.reserve_payload_len();
+            write_struct_doc(fields, *open, &parts, w, vocab)?;
+            w.finish_payload_len(pos)?;
+            Ok(())
+        }
+        Spec::Variant => parse_value(p, w, vocab, depth),
+        _ => Err(Error::Value("schema: not a variable-width kind".into())),
+    }
+}
+
+struct StructParts {
+    values: Vec<Option<Vec<u8>>>,
+    open: Vec<(String, Vec<u8>)>,
+}
+
+fn parse_struct_parts(
+    p: &mut Parser<'_>,
+    fields: &[Field],
+    open: bool,
+    depth: usize,
+    vocab: Option<&crate::Vocab>,
+) -> Result<StructParts, Error> {
+    p.skip_ws();
+    p.expect(b'{')?;
+    let mut values: Vec<Option<Vec<u8>>> = vec![None; fields.len()];
+    let mut open_entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    p.skip_ws();
+    if p.peek() == Some(b'}') {
+        p.pos += 1;
+    } else {
+        loop {
+            p.skip_ws();
+            if p.peek() != Some(b'"') {
+                return Err(Error::Value(format!(
+                    "json text: expected object key at byte {}",
+                    p.pos
+                )));
+            }
+            let key = p.parse_string()?;
+            if !seen.insert(key.clone()) {
+                return Err(Error::Value(format!("duplicate field {key:?}")));
+            }
+            p.skip_ws();
+            p.expect(b':')?;
+            if let Some(i) = fields.iter().position(|f| f.name == key) {
+                let mut tmp = Writer::new();
+                parse_spec_cell(p, &fields[i].ty, &mut tmp, depth + 1, vocab)?;
+                values[i] = Some(tmp.into_vec());
+            } else if open {
+                let mut tmp = Writer::new();
+                parse_value(p, &mut tmp, vocab, depth + 1)?;
+                open_entries.push((key, tmp.into_vec()));
+            } else {
+                return Err(Error::Value(format!("unknown field {key:?}")));
+            }
+            p.skip_ws();
+            match p.bump() {
+                Some(b',') => continue,
+                Some(b'}') => break,
+                _ => {
+                    return Err(Error::Value(format!(
+                        "json text: expected ',' or '}}' at byte {}",
+                        p.pos
+                    )));
+                }
+            }
+        }
+    }
+    for (i, f) in fields.iter().enumerate() {
+        if !f.optional && values[i].is_none() {
+            return Err(Error::Value(format!("missing required field {:?}", f.name)));
+        }
+    }
+    Ok(StructParts {
+        values,
+        open: open_entries,
+    })
+}
+
+fn write_struct_doc(
+    fields: &[Field],
+    open: bool,
+    parts: &StructParts,
+    w: &mut Writer,
+    vocab: Option<&crate::Vocab>,
+) -> Result<(), Error> {
+    for (i, f) in fields.iter().enumerate() {
+        if !f.optional && fixed_width(&f.ty).is_some() {
+            let bytes = parts.values[i]
+                .as_ref()
+                .ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
+            w.put_raw(bytes);
+        }
+    }
+    let optional_count = fields.iter().filter(|f| f.optional).count();
+    let mut present_bits = 0u64;
+    let mut opt_bit = 0usize;
+    for (i, f) in fields.iter().enumerate() {
+        if f.optional {
+            if parts.values[i].is_some() {
+                present_bits |= 1u64 << opt_bit;
+            }
+            opt_bit += 1;
+        }
+    }
+    let has_optional_present = present_bits != 0;
+    let mut has_variable = false;
+    let mut opt_bit = 0usize;
+    for (i, f) in fields.iter().enumerate() {
+        let present = if f.optional {
+            let p = (present_bits & (1u64 << opt_bit)) != 0;
+            opt_bit += 1;
+            p
+        } else {
+            parts.values[i].is_some()
+        };
+        if present && is_variable(&f.ty) {
+            has_variable = true;
+            break;
+        }
+    }
+    let open_present = open && !parts.open.is_empty();
+    let flexible = optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
+    if !flexible {
+        return Ok(());
+    }
+    let flags = u8::from(has_optional_present)
+        | (u8::from(has_variable) << 1)
+        | (u8::from(open_present) << 2);
+    w.put_u8(flags);
+    if has_optional_present {
+        crate::write_bits(w, present_bits, optional_count);
+    }
+    let mut opt_bit = 0usize;
+    for (i, f) in fields.iter().enumerate() {
+        if f.optional {
+            let bit = opt_bit;
+            opt_bit += 1;
+            if !is_variable(&f.ty) && (present_bits & (1u64 << bit)) != 0 {
+                let bytes = parts.values[i]
+                    .as_ref()
+                    .ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
+                w.put_raw(bytes);
+            }
+        }
+    }
+    if open_present {
+        let head = w.reserve_variant_head(V_MAP);
+        for (key, bytes) in &parts.open {
+            encode_map_key(key, w, vocab);
+            w.put_raw(bytes);
+        }
+        let payload_len = w.as_slice().len() - head - 1;
+        w.finish_variant_head(head, V_MAP, payload_len);
+    }
+    let mut opt_bit = 0usize;
+    for (i, f) in fields.iter().enumerate() {
+        let present = if f.optional {
+            let p = (present_bits & (1u64 << opt_bit)) != 0;
+            opt_bit += 1;
+            p
+        } else {
+            parts.values[i].is_some()
+        };
+        if present && is_variable(&f.ty) {
+            let bytes = parts.values[i]
+                .as_ref()
+                .ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
+            w.put_raw(bytes);
+        }
+    }
+    Ok(())
+}
+
+fn append_fixed_cell_text(spec: &Spec, r: &mut Reader<'_>, out: &mut String) -> Result<(), Error> {
+    let scalar = decode_json_fixed_cell(spec, r)?;
+    let text =
+        serde_json::to_string(&scalar).map_err(|e| Error::Value(format!("json text: {e}")))?;
+    out.push_str(&text);
+    Ok(())
+}
+
+fn decode_spec_cell(
+    r: &mut Reader<'_>,
+    spec: &Spec,
+    out: &mut String,
+    depth: usize,
+    vocab: Option<&crate::Vocab>,
+) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!("nesting exceeds {MAX_DEPTH}")));
+    }
+    if fixed_width(spec).is_some() {
+        return append_fixed_cell_text(spec, r, out);
+    }
+    match spec {
+        Spec::Str => {
+            let n = r.get_usize()?;
+            let bytes = r.get_slice(n)?;
+            let s = std::str::from_utf8(bytes).map_err(|e| Error::Utf8(e.to_string()))?;
+            write_json_string(out, s);
+            Ok(())
+        }
+        Spec::Bytes => {
+            let n = r.get_usize()?;
+            let bytes = r.get_slice(n)?;
+            let text = format!("bytes:{}", base64_encode(bytes));
+            write_json_string(out, &text);
+            Ok(())
+        }
+        Spec::Vint(width) => {
+            let u = r.get_varint()?;
+            let bits = (*width as u32) * 8;
+            if bits < 64 && u >= (1u64 << bits) {
+                return Err(Error::Value(format!("vint<{width}> out of range")));
+            }
+            write_json_u64(out, u);
+            Ok(())
+        }
+        Spec::List(inner) => {
+            let len = r.get_usize()?;
+            let payload = r.get_slice(len)?;
+            let mut pr = Reader::new(payload);
+            out.push('[');
+            let mut first = true;
+            if let Some(width) = fixed_width(inner) {
+                if width == 0 {
+                    return Err(Error::Value(
+                        "list<null> has no per-element width to count elements".into(),
+                    ));
+                }
+                if !len.is_multiple_of(width) {
+                    return Err(Error::Value(format!(
+                        "list cell payload length {len} is not a multiple of element width {width}"
+                    )));
+                }
+                while pr.remaining() > 0 {
+                    if !first {
+                        out.push(',');
+                    }
+                    first = false;
+                    append_fixed_cell_text(inner, &mut pr, out)?;
+                }
+            } else {
+                while pr.remaining() > 0 {
+                    if !first {
+                        out.push(',');
+                    }
+                    first = false;
+                    decode_spec_cell(&mut pr, inner, out, depth + 1, vocab)?;
+                }
+            }
+            pr.finish()?;
+            out.push(']');
+            Ok(())
+        }
+        Spec::Map(inner) => {
+            let len = r.get_usize()?;
+            let payload = r.get_slice(len)?;
+            let mut pr = Reader::new(payload);
+            out.push('{');
+            let mut first = true;
+            let mut seen: HashSet<String> = HashSet::new();
+            while pr.remaining() > 0 {
+                let key = decode_map_key(&mut pr, vocab)?;
+                if !seen.insert(key.clone()) {
+                    return Err(Error::Value(format!("duplicate map key {key:?}")));
+                }
+                if !first {
+                    out.push(',');
+                }
+                first = false;
+                write_json_string(out, &key);
+                out.push(':');
+                decode_spec_cell(&mut pr, inner, out, depth + 1, vocab)?;
+            }
+            pr.finish()?;
+            out.push('}');
+            Ok(())
+        }
+        Spec::Struct { fields, open } => {
+            let len = r.get_usize()?;
+            let payload = r.get_slice(len)?;
+            let mut pr = Reader::new(payload);
+            decode_struct_doc(&mut pr, fields, *open, out, depth + 1, vocab)?;
+            pr.finish()?;
+            Ok(())
+        }
+        Spec::Variant => decode_value(r, out, depth, vocab),
+        _ => Err(Error::Value("schema: not a variable-width kind".into())),
+    }
+}
+
+fn decode_struct_doc(
+    r: &mut Reader<'_>,
+    fields: &[Field],
+    open: bool,
+    out: &mut String,
+    depth: usize,
+    vocab: Option<&crate::Vocab>,
+) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Value(format!(
+            "document: nesting exceeds {MAX_DEPTH}"
+        )));
+    }
+    let optional_count = fields.iter().filter(|f| f.optional).count();
+    let flexible = optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
+    let mut values: Vec<Option<String>> = vec![None; fields.len()];
+    for (i, f) in fields.iter().enumerate() {
+        if !f.optional && fixed_width(&f.ty).is_some() {
+            let mut s = String::new();
+            append_fixed_cell_text(&f.ty, r, &mut s)?;
+            values[i] = Some(s);
+        }
+    }
+    let mut open_pairs: Vec<(String, String)> = Vec::new();
+    if flexible {
+        let flags = r.get_u8()?;
+        if flags & 0b1111_1000 != 0 {
+            return Err(Error::Value(format!(
+                "document: flags byte has reserved bits set ({flags:#04x})"
+            )));
+        }
+        let bit0 = flags & 0b0000_0001 != 0;
+        let bit1 = flags & 0b0000_0010 != 0;
+        let bit2 = flags & 0b0000_0100 != 0;
+        if bit2 && !open {
+            return Err(Error::Value(
+                "document: root variant segment present but the schema has no open half".into(),
+            ));
+        }
+        let present_bits = if bit0 {
+            if optional_count == 0 {
+                return Err(Error::Value(
+                    "document: flags bit 0 set but the schema has no optional fields".into(),
+                ));
+            }
+            let bits = crate::read_bits(r, optional_count)?;
+            if optional_count < 64 && (bits >> optional_count) != 0 {
+                return Err(Error::Value(
+                    "document: presence bitmap has bits set above the optional field count".into(),
+                ));
+            }
+            bits
+        } else {
+            0
+        };
+        let mut opt_bit = 0usize;
+        for (i, f) in fields.iter().enumerate() {
+            if f.optional {
+                let present = (present_bits & (1u64 << opt_bit)) != 0;
+                opt_bit += 1;
+                if present && fixed_width(&f.ty).is_some() {
+                    let mut s = String::new();
+                    append_fixed_cell_text(&f.ty, r, &mut s)?;
+                    values[i] = Some(s);
+                }
+            }
+        }
+        if bit2 {
+            let (ty, len) = r.get_variant_head()?;
+            match ty {
+                V_NULL => {
+                    if len != 0 {
+                        return Err(Error::Value(
+                            "variant: Null payload length must be 0".into(),
+                        ));
+                    }
+                }
+                V_MAP => {
+                    let payload = r.get_slice(len)?;
+                    let mut pr = Reader::new(payload);
+                    let mut seen: HashSet<String> = HashSet::new();
+                    while pr.remaining() > 0 {
+                        let key = decode_map_key(&mut pr, vocab)?;
+                        if !seen.insert(key.clone()) {
+                            return Err(Error::Value(format!(
+                                "variant: duplicate map key {key:?}"
+                            )));
+                        }
+                        let mut val = String::new();
+                        decode_value(&mut pr, &mut val, depth + 1, vocab)?;
+                        open_pairs.push((key, val));
+                    }
+                    pr.finish()?;
+                }
+                _ => {
+                    return Err(Error::Value(
+                        "document: root variant segment must be a variant map or null".into(),
+                    ));
+                }
+            }
+        }
+        let mut expected_variable = false;
+        let mut opt_bit = 0usize;
+        for (i, f) in fields.iter().enumerate() {
+            let present = if f.optional {
+                let p = (present_bits & (1u64 << opt_bit)) != 0;
+                opt_bit += 1;
+                p
+            } else {
+                true
+            };
+            if is_variable(&f.ty) && present {
+                expected_variable = true;
+                let mut s = String::new();
+                decode_spec_cell(r, &f.ty, &mut s, depth + 1, vocab)?;
+                values[i] = Some(s);
+            }
+        }
+        if bit1 != expected_variable {
+            return Err(Error::Value(
+                "document: flags bit 1 disagrees with the present variable fields".into(),
+            ));
+        }
+    }
+    let declared: HashSet<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+    for (key, _) in &open_pairs {
+        if declared.contains(key.as_str()) {
+            return Err(Error::Value("duplicate open field".into()));
+        }
+    }
+    out.push('{');
+    let mut first = true;
+    for (i, f) in fields.iter().enumerate() {
+        if let Some(value) = values[i].take() {
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            write_json_string(out, &f.name);
+            out.push(':');
+            out.push_str(&value);
+        }
+    }
+    for (key, value) in open_pairs {
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        write_json_string(out, &key);
+        out.push(':');
+        out.push_str(&value);
+    }
+    out.push('}');
+    Ok(())
 }
 
 struct Parser<'a> {
@@ -157,12 +831,9 @@ impl<'a> Parser<'a> {
                                     ));
                                 }
                                 0x10000
-                                    + (((first as u32 - 0xD800) << 10)
-                                        | (second as u32 - 0xDC00))
+                                    + (((first as u32 - 0xD800) << 10) | (second as u32 - 0xDC00))
                             } else if (0xDC00..=0xDFFF).contains(&first) {
-                                return Err(Error::Value(
-                                    "json text: lone low surrogate".into(),
-                                ));
+                                return Err(Error::Value("json text: lone low surrogate".into()));
                             } else {
                                 first as u32
                             };
@@ -335,9 +1006,7 @@ fn parse_value(
                     }
                     let key = p.parse_string()?;
                     if !seen.insert(key.clone()) {
-                        return Err(Error::Value(format!(
-                            "variant: duplicate map key {key:?}"
-                        )));
+                        return Err(Error::Value(format!("variant: duplicate map key {key:?}")));
                     }
                     p.skip_ws();
                     p.expect(b':')?;
@@ -362,9 +1031,9 @@ fn parse_value(
         Some(b'-' | b'0'..=b'9') => {
             let token = p.parse_number_token()?;
             if token.bytes().any(|b| matches!(b, b'.' | b'e' | b'E')) {
-                let f = token.parse::<f64>().map_err(|_| {
-                    Error::Value(format!("json text: invalid float {token:?}"))
-                })?;
+                let f = token
+                    .parse::<f64>()
+                    .map_err(|_| Error::Value(format!("json text: invalid float {token:?}")))?;
                 if !f.is_finite() {
                     return Err(Error::Value("variant: non-finite float".into()));
                 }
@@ -520,9 +1189,7 @@ fn decode_value(
                 0 => out.push_str("false"),
                 1 => out.push_str("true"),
                 b => {
-                    return Err(Error::Value(format!(
-                        "variant: invalid bool byte {b:#04x}"
-                    )));
+                    return Err(Error::Value(format!("variant: invalid bool byte {b:#04x}")));
                 }
             }
         }
@@ -535,8 +1202,7 @@ fn decode_value(
             out.push_str("null");
         }
         V_STR => {
-            let s = std::str::from_utf8(payload)
-                .map_err(|e| Error::Utf8(e.to_string()))?;
+            let s = std::str::from_utf8(payload).map_err(|e| Error::Utf8(e.to_string()))?;
             write_json_string(out, s);
         }
         V_BYTES => {
@@ -562,9 +1228,7 @@ fn decode_value(
             while pr.remaining() > 0 {
                 let key = decode_map_key(&mut pr, vocab)?;
                 if !seen.insert(key.clone()) {
-                    return Err(Error::Value(format!(
-                        "variant: duplicate map key {key:?}"
-                    )));
+                    return Err(Error::Value(format!("variant: duplicate map key {key:?}")));
                 }
                 if !first {
                     out.push(',');
@@ -677,8 +1341,9 @@ mod tests {
 
     #[test]
     fn vocabulary_scope_matches_the_tree_path() {
-        let vocab = crate::Vocab::from_names(VocabId(7), vec!["alpha".to_string(), "beta".to_string()])
-            .expect("vocab");
+        let vocab =
+            crate::Vocab::from_names(VocabId(7), vec!["alpha".to_string(), "beta".to_string()])
+                .expect("vocab");
         let mut vocabs = Vocabs::new();
         vocabs.insert(vocab);
         let text = "{\"alpha\":1,\"gamma\":{\"beta\":2}}";
@@ -689,7 +1354,125 @@ mod tests {
         assert_eq!(direct, via_tree);
         assert_eq!(
             decode_value_json_with_vocab(&direct, &vocabs, VocabId(7)).expect("decode"),
-            serde_json::to_string(&crate::decode_value_bytes_with_vocab(&direct, &vocabs, VocabId(7)).unwrap()).unwrap()
+            serde_json::to_string(
+                &crate::decode_value_bytes_with_vocab(&direct, &vocabs, VocabId(7)).unwrap()
+            )
+            .unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod schema_text_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use crate::Spec;
+    use crate::typed::Field;
+
+    fn field(name: &str, ty: Spec, optional: bool) -> Field {
+        Field {
+            name: name.to_string(),
+            ty,
+            optional,
+        }
+    }
+
+    fn parity(spec: &Spec, text: &str) {
+        let value: serde_json::Value = serde_json::from_str(text).expect("json");
+        let via_tree = crate::encode_with_spec(spec, &value, None).expect("tree encode");
+        let direct = encode_json_with_spec(spec, text, None).expect("direct encode");
+        assert_eq!(direct, via_tree, "bytes for {text}");
+        let back_tree = crate::decode_with_spec(spec, &direct, None).expect("tree decode");
+        let expected = serde_json::to_string(&back_tree).expect("json text");
+        let direct_back = decode_json_with_spec(spec, &direct, None).expect("direct decode");
+        assert_eq!(direct_back, expected, "text for {text}");
+    }
+
+    #[test]
+    fn variant_root_matches_the_tree_path() {
+        for text in [
+            "null",
+            "{\"a\":[1,2.5,\"x\"],\"b\":true,\"c\":\"acc:AAE=\"}",
+            "[\"9007199254740992\",{\"k\":\"-9007199254740992\"}]",
+        ] {
+            parity(&Spec::Variant, text);
+        }
+    }
+
+    #[test]
+    fn static_optional_and_variant_fields_match_the_tree_path() {
+        let spec = Spec::Struct {
+            fields: vec![
+                field("a", Spec::U32, false),
+                field("b", Spec::Str, true),
+                field("c", Spec::Variant, false),
+                field("d", Spec::List(Box::new(Spec::U32)), false),
+                field("e", Spec::Map(Box::new(Spec::I64)), false),
+                field("q", Spec::Quant(2), true),
+                field("f", Spec::FixedBytes(2), false),
+                field("u", Spec::Uuid4, false),
+                field("v", Spec::Vocab(1), false),
+                field("g", Spec::Offset(100), false),
+            ],
+            open: false,
+        };
+        parity(
+            &spec,
+            r#"{"a":42,"b":"hi","c":{"k":[1,"acc:AAE="]},"d":[1,2,3],"e":{"x":-5,"y":7},"f":"fixed_bytes:AQI=","u":"00112233-4455-6677-8899-aabbccddeeff","v":9,"g":105}"#,
+        );
+        parity(
+            &spec,
+            r#"{"a":0,"c":null,"d":[],"e":{},"q":"1.25","f":"AQI=","u":"00112233-4455-6677-8899-aabbccddeeff","v":0,"g":100}"#,
+        );
+    }
+
+    #[test]
+    fn open_struct_documents_match_the_tree_path() {
+        let spec = Spec::Struct {
+            fields: vec![field("a", Spec::U32, false), field("b", Spec::Str, true)],
+            open: true,
+        };
+        parity(
+            &spec,
+            r#"{"a":7,"b":"x","extra":{"n":1,"s":"hi"},"more":[true,null]}"#,
+        );
+        parity(&spec, r#"{"a":7}"#);
+        parity(&spec, r#"{"a":7,"b":"z"}"#);
+    }
+
+    #[test]
+    fn nested_struct_cells_match_the_tree_path() {
+        let inner = Spec::Struct {
+            fields: vec![
+                field("id", Spec::U64, false),
+                field("name", Spec::Str, true),
+            ],
+            open: true,
+        };
+        let spec = Spec::List(Box::new(inner.clone()));
+        parity(&spec, r#"[{"id":1,"name":"a","tag":{"k":[1,2]}},{"id":2}]"#);
+        let map_spec = Spec::Map(Box::new(inner));
+        parity(
+            &map_spec,
+            r#"{"one":{"id":1,"name":"a","tag":"t"},"two":{"id":2}}"#,
+        );
+    }
+
+    #[test]
+    fn malformed_schema_text_is_refused() {
+        let closed = Spec::Struct {
+            fields: vec![field("a", Spec::U32, false)],
+            open: false,
+        };
+        assert!(encode_json_with_spec(&closed, r#"{"a":1,"x":2}"#, None).is_err());
+        assert!(encode_json_with_spec(&closed, r#"{}"#, None).is_err());
+        assert!(encode_json_with_spec(&closed, r#"{"a":1,"a":2}"#, None).is_err());
+        assert!(encode_json_with_spec(&closed, r#"{"a":1} x"#, None).is_err());
+        let open = Spec::Struct {
+            fields: vec![field("a", Spec::U32, false)],
+            open: true,
+        };
+        assert!(encode_json_with_spec(&open, r#"{"a":1,"x":1,"x":2}"#, None).is_err());
     }
 }
