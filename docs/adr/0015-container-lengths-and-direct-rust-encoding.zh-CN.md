@@ -25,7 +25,7 @@ v9 的容器存元素个数（count）。v10 只存一个字节长度（typed `l
 - **逐容器临时缓冲再拼接。** 正确且简单，但每个容器（第一版 v10 甚至每个标量）都分配并拷贝一次，嵌套容器每层都需要缓冲。只有看不到整棵树的流式写者，或错误时必须不污染输出（原子性）才值得。否决作为常规编码路径。
 - **整条消息先写临时缓冲再复制一次。** 省掉逐容器分配，但容器内嵌长度仍需在缓冲里通过 sizing 或回填解决；只是额外多一次分配和一次整消息拷贝，对嵌套长度问题没有帮助。只适合输出端不是可回溯 `Vec` 或错误路径不能触碰输出的场景。否决作为通用策略。
 - **所有地方都用 sizing pass。** 不移动载荷，字节只写一遍；大字符串/bytes 的长度计算是 O(1)，适合大载荷。代价是值树的第二遍遍历，而且没有缓存长度计划时会按层重复计算子长度。保留给 value 树/JSON 编码器；不作为 Rust 直接编码器默认，因为小行和小容器会多一次可避免的遍历。
-- **schema 感知的 JSON 文本解析器，在解析时记录尺寸。** 可以跳过 `serde_json::Value`，在解析这一趟自底向上算长度，但直文本的契约是 variant 层（嵌入语言的值，[ADR-0017](0017-direct-json-text.zh-CN.md)）；typed 行来自 Rust 类型或带 schema 的二进制批，因此 typed JSON 边界保留树转换，不引入 schema 感知的文本解析器。
+- **schema 感知的 JSON 文本解析器，在解析时记录尺寸。** 它跳过 `serde_json::Value`，在解析这一趟自底向上算长度。直文本契约按 schema 走，覆盖每一种 `Spec` 形状——静态与 optional 字段、variant 字段、根 variant 以及 open struct 文档（[ADR-0017](0017-direct-json-text.zh-CN.md)）；schema-less 的 variant 层只是 `Spec::Variant` 这个子集。typed 树转换是 schema 引导拼写的参照，不是把 schema 形状排除出直文本契约的理由。
 - **字段级编码属性。** 逐字段 `#[acc(...)]` 切换（例如把单个整数标成 `Vint`）会把布局决定散落到每个字段声明上，生成的文档难读。profile 把开关放在文档级，嵌套类型天然保持一致，每个选定 profile 仍然只产生一份明确 schema。目前否决。
 - **Rust 对象先转 `acc::Value` / `serde_json::Value`，再复用现有 schema 编码器。** 这多出中间树和 sizing pass（本工作之前测过 native/typed 单行有额外开销）；derive 直接写同样的 wire 字节，不需要中间分配。否决作为 typed 序列化路径。
 
