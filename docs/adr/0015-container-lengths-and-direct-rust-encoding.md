@@ -2,7 +2,7 @@
 
 > **Languages:** English (primary) · [中文](0015-container-lengths-and-direct-rust-encoding.zh-CN.md)
 
-**Status:** Accepted (2026-12-22) — landed in `crates/acc/src/typed.rs` (`TypedCell`, `TypedDocument`, `encode_typed_bytes`, `decode_typed_bytes`, `encode_typed_document_cell`, `decode_typed_document_cell`), `crates/acc/src/lib.rs` (`Writer::reserve_payload_len` / `finish_payload_len`), and `crates/acc_derive` (`AccTyped`); tests in `crates/acc/tests/typed_derive.rs`. The wire format is unchanged: ADR-0013 owns the variant head, ADR-0014 owns the document layout and typed `payload_len` cells; this record owns the encoding strategy and the direct Rust-type encoder built on it.
+**Status:** Accepted (2026-12-22) — landed in `crates/acc/src/typed.rs` (`TypedCell`, `TypedDocument`, `encode_typed_bytes`, `decode_typed_bytes`, `encode_typed_document_cell`, `decode_typed_document_cell`), `crates/acc/src/lib.rs` (`Writer::reserve_payload_len` / `finish_payload_len`), and `crates/acc_derive` (`AccTyped`); tests in `crates/acc/tests/typed_derive.rs`. The wire format is unchanged: ADR-0013 owns the variant head, ADR-0014 owns the document layout and typed `payload_len` cells; this record owns the encoding strategy and the direct Rust-type encoder built on it. The compile-time profile mechanism (decision 3: `TypedProfile`, `FixedProfile` / `VintProfile`, `#[acc(profile = ...)]`) is superseded by [ADR-0016](0016-runtime-encoding-options.md): layout selection is a runtime `Options` value passed to encode/decode and the derive takes no encoding attribute; the layout, backfill and typed-trait decisions stand.
 
 ## Context
 

@@ -2,7 +2,7 @@
 
 > **语言：** [English](0015-container-lengths-and-direct-rust-encoding.md)（主版本） · 中文
 
-**状态：** Accepted（2026-12-22）——已落地于 `crates/acc/src/typed.rs`（`TypedCell`、`TypedDocument`、`encode_typed_bytes`、`decode_typed_bytes`、`encode_typed_document_cell`、`decode_typed_document_cell`）、`crates/acc/src/lib.rs`（`Writer::reserve_payload_len` / `finish_payload_len`）与 `crates/acc_derive`（`AccTyped`）；测试见 `crates/acc/tests/typed_derive.rs`。wire 格式不变：ADR-0013 拥有 variant 头，ADR-0014 拥有文档布局与 typed `payload_len` 格；本记录拥有编码策略以及建立在其上的 Rust 类型直接编码器。
+**状态：** Accepted（2026-12-22）——已落地于 `crates/acc/src/typed.rs`（`TypedCell`、`TypedDocument`、`encode_typed_bytes`、`decode_typed_bytes`、`encode_typed_document_cell`、`decode_typed_document_cell`）、`crates/acc/src/lib.rs`（`Writer::reserve_payload_len` / `finish_payload_len`）与 `crates/acc_derive`（`AccTyped`）；测试见 `crates/acc/tests/typed_derive.rs`。wire 格式不变：ADR-0013 拥有 variant 头，ADR-0014 拥有文档布局与 typed `payload_len` 格；本记录拥有编码策略以及建立在其上的 Rust 类型直接编码器。编译期 profile 机制（决策 3：`TypedProfile`、`FixedProfile` / `VintProfile`、`#[acc(profile = ...)]`）已被 [ADR-0016](0016-runtime-encoding-options.zh-CN.md) 取代：布局选择是传给 encode/decode 的运行时 `Options` 值，derive 不再接编码属性；布局、回填与 typed trait 决策保留。
 
 ## 背景
 

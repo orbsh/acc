@@ -87,6 +87,13 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 - [x] Docs synced: `docs/internals/wire-format.md` is the single byte reference; `docs/internals/value-codec.md` removed with the v9 format; README/ADR-0012/0013/0014 and module docs updated.
 - [ ] Downstream cutover: fluxen/reflux pins and goldens, `acc-wasm` rebuild (`acc_wasm.wasm` + Node golden), okm v2 pin and adapter, `bindings/acc-py`, and the okm encoding docs/ADRs listed in ADR-0014 §5 move to acc.
 
+## Phase 12 — runtime encoding options (ADR-0016)
+
+- [ ] `Options` value (`int_encoding` knob; `Default` = compact; `Options::COMPACT` / `Options::FIXED`; `with_int_encoding`) replaces `TypedProfile` / the marker presets in `crates/acc/src/typed.rs`.
+- [ ] `TypedCell` / `TypedDocument` lose the type parameter (`fixed_width(opts)`, `typed_spec(opts)`, encode/decode take `&Options`, threaded with `depth`); `encode_typed_bytes[_with]` / `decode_typed_bytes[_with]`; `*_as::<T, P>` removed.
+- [ ] `AccTyped` derive drops the profile attribute parser and generated profile methods; `#[acc(...)]` on an `AccTyped` struct is a compile error naming `Options`.
+- [ ] Tests: profile test rewritten over `Options` (compact/fixed specs and bytes, `Options::FIXED`, builder override); README/README.zh-CN declaration surface and Ideas #7 updated; wire `VERSION` stays 10.
+
 ## Landed outside the phases
 
 - [x] Direct Rust typed encoding: `AccTyped` derive, `TypedCell` / `TypedDocument`, optimistic one-byte `payload_len` backfill, and document-level fixed/vint profiles (ADR-0015).

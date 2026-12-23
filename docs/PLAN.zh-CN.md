@@ -83,6 +83,13 @@
 - [x] 文档同步：`docs/internals/wire-format.md` 成为唯一字节参考；`docs/internals/value-codec.md` 随 v9 格式删除；README/ADR-0012/0013/0014 与模块文档更新。
 - [ ] 下游切换：fluxen/reflux 依赖钉与 golden、`acc-wasm` 重建（`acc_wasm.wasm` + Node golden）、okm v2 依赖钉与适配器、`bindings/acc-py`，以及 ADR-0014 §5 列出的 okm 编码文档/ADR 搬到 acc。
 
+## Phase 12 —— 运行时编码选项（ADR-0016）
+
+- [ ] `Options` 值（旋钮 `int_encoding`；`Default` = compact；`Options::COMPACT` / `Options::FIXED`；`with_int_encoding`）取代 `crates/acc/src/typed.rs` 里的 `TypedProfile` / marker 预设。
+- [ ] `TypedCell` / `TypedDocument` 去掉类型参数（`fixed_width(opts)`、`typed_spec(opts)`、encode/decode 带 `&Options`，随 `depth` 下传）；`encode_typed_bytes[_with]` / `decode_typed_bytes[_with]`；删除 `*_as::<T, P>`。
+- [ ] `AccTyped` derive 去掉 profile 属性解析和生成的 profile 方法；`AccTyped` struct 上的 `#[acc(...)]` 是编译错误并提示传 `Options`。
+- [ ] 测试：profile 测试改写为 `Options` 版本（compact/fixed 的 spec 与字节、`Options::FIXED`、builder 覆盖）；README/README.zh-CN 的声明面与 Ideas #7 更新；wire `VERSION` 仍为 10。
+
 ## 阶段之外已落地
 
 - [x] Rust 直接 typed 编码：`AccTyped` 派生、`TypedCell` / `TypedDocument`、一字节乐观 `payload_len` 回填、文档级定宽/vint profile（ADR-0015）。
