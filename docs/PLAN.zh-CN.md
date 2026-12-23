@@ -81,7 +81,7 @@
 - [x] 类型化 collection：`[schema 值][容器 kind 字节][数据区]`；`TypedRecords` 是 struct schema 上的 array 情形；schema 词表引用改号为 kind 25。
 - [x] 测试：`crates/acc/tests/wire_v10.rs` 锁定 wire-format 参考字节与 v10 全部 kind；既有测试套件同步（typed records、transparent bytes、random access、schema vocab、vocab、JSON Schema）；`cargo test --offline` 与 `cargo clippy --offline --all-targets` 全绿。
 - [x] 文档同步：`docs/internals/wire-format.md` 成为唯一字节参考；`docs/internals/value-codec.md` 随 v9 格式删除；README/ADR-0012/0013/0014 与模块文档更新。
-- [ ] 下游切换：fluxen/reflux 依赖钉与 golden、`acc-wasm` 重建（`acc_wasm.wasm` + Node golden）、okm v2 依赖钉与适配器、`bindings/acc-py`，以及 ADR-0014 §5 列出的 okm 编码文档/ADR 搬到 acc。
+- [x] 下游切换：fluxen/reflux 依赖钉与 golden、`acc-wasm` 重建（`acc_wasm.wasm` + Node golden）、okm v2 依赖钉与适配器、`bindings/acc-py`，以及 ADR-0014 §5 列出的 okm 编码文档/ADR 搬到 acc。
 
 ## Phase 12 —— 运行时编码选项（ADR-0016）
 

@@ -10,12 +10,12 @@ const wasm = await readFile(path.join(here, "..", "acc_wasm.wasm"));
 const dec = await createDecoderFromBytes(wasm);
 const hex = (s) => Uint8Array.from(Buffer.from(s, "hex"));
 
-// Unframed generic value: {"a":1}.
-const VALUE = hex("0a0101610402");
+// Unframed generic value: {"a":1} (variant map, head 0x59 = payload 5, type 9).
+const VALUE = hex("590001611202");
 
-// Framed TypedRecords: schema struct {slot: str, price: uint}, rows a/1 and b/2.
+// Framed TypedRecords (VERSION 0x0a): schema struct {slot: str, price: u64}, rows a/1 and b/2.
 const TYPED = hex(
-  "0900090204736c6f74050570726963650302016101016202",
+  "0a0017020004736c6f74130570726963650501180b00000000000000010201610b0000000000000002020162",
 );
 
 {
@@ -31,7 +31,7 @@ const TYPED = hex(
     schema: {
       struct: [
         { name: "slot", type: "str" },
-        { name: "price", type: "uint" },
+        { name: "price", type: "u64" },
       ],
     },
     rows: [

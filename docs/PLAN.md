@@ -85,7 +85,7 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 - [x] Typed collections: `[schema value][container kind byte][data area]`; `TypedRecords` is the array case over a struct schema; schema-vocabulary refs renumbered to kind 25.
 - [x] Tests: `crates/acc/tests/wire_v10.rs` pins the wire-format reference bytes and every v10 kind; existing suites updated (typed records, transparent bytes, random access, schema vocab, vocab, JSON Schema); `cargo test --offline` and `cargo clippy --offline --all-targets` green.
 - [x] Docs synced: `docs/internals/wire-format.md` is the single byte reference; `docs/internals/value-codec.md` removed with the v9 format; README/ADR-0012/0013/0014 and module docs updated.
-- [ ] Downstream cutover: fluxen/reflux pins and goldens, `acc-wasm` rebuild (`acc_wasm.wasm` + Node golden), okm v2 pin and adapter, `bindings/acc-py`, and the okm encoding docs/ADRs listed in ADR-0014 §5 move to acc.
+- [x] Downstream cutover: fluxen/reflux pins and goldens, `acc-wasm` rebuild (`acc_wasm.wasm` + Node golden), okm v2 pin and adapter, `bindings/acc-py`, and the okm encoding docs/ADRs listed in ADR-0014 §5 move to acc.
 
 ## Phase 12 — runtime encoding options (ADR-0016)
 
