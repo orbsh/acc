@@ -74,11 +74,21 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
         ));
     };
     let ident = &input.ident;
-    if let Some(attr) = input.attrs.iter().find(|attr| attr.path().is_ident("acc")) {
-        return Err(syn::Error::new(
-            attr.span(),
-            "AccTyped takes no encoding attribute; pass `Options` to `encode_typed_bytes_with` / `decode_typed_bytes_with` (or `Options::FIXED`)",
-        ));
+    let mut open = false;
+    for attr in &input.attrs {
+        if !attr.path().is_ident("acc") {
+            continue;
+        }
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("open") {
+                open = true;
+                Ok(())
+            } else {
+                Err(meta.error(
+                    "AccTyped takes only `#[acc(open)]`; encoding options go through `Options` (encode_typed_bytes_with / decode_typed_bytes_with, or Options::FIXED)",
+                ))
+            }
+        })?;
     }
     let fields = collect_fields(&data.fields)?;
     let optional_count = fields.iter().filter(|f| f.optional).count();
@@ -359,142 +369,303 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
         })
         .collect();
 
-    Ok(quote! {
-        impl ::acc::TypedDocument for #ident {
-            fn typed_spec(__opts: &::acc::Options) -> ::acc::Spec {
-                ::acc::Spec::Struct {
-                    fields: ::std::vec![ #(#spec_fields),* ],
-                    open: false,
-                }
-            }
-
-            fn encode_typed_document(
-                &self,
-                __w: &mut ::acc::Writer,
-                __opts: &::acc::Options,
-                __depth: usize,
-            ) -> ::core::result::Result<(), ::acc::Error> {
-                if __depth > ::acc::MAX_DEPTH {
+    let field_names: Vec<&String> = fields.iter().map(|f| &f.name).collect();
+    let spec_open = if open {
+        quote! { true }
+    } else {
+        quote! { false }
+    };
+    let flexible_expr = if open {
+        quote! { true }
+    } else {
+        quote! { #optional_count > 0 #(#flexible_terms)* }
+    };
+    let encode_open_prelude = if open {
+        quote! {
+            let __declared_names: &[&str] = &[#(#field_names),*];
+            let __open_pairs: &[(::std::string::String, ::acc::Value)] = match __extras {
+                ::acc::Value::Map(__pairs) => __pairs.as_slice(),
+                ::acc::Value::Null => &[],
+                _ => {
                     return ::core::result::Result::Err(::acc::Error::Value(
-                        ::std::format!(
-                            "document: nesting exceeds {}",
-                            ::acc::MAX_DEPTH
-                        )
+                        "root variant segment must be a variant map or null"
+                            .to_string(),
                     ));
                 }
-                let mut __has_optional_present = false;
-                #(#optional_present)*
-                let __flexible = #optional_count > 0 #(#flexible_terms)*;
-                let mut __has_variable = false;
-                #(#has_variable)*
-                #(#required_fixed)*
-                if __flexible {
-                    let __flags = (__has_optional_present as u8)
-                        | ((__has_variable as u8) << 1);
-                    __w.put_u8(__flags);
-                    if __has_optional_present {
-                        let mut __bits: u64 = 0;
-                        #(#optional_bits)*
-                        ::acc::write_bits(__w, __bits, #optional_count);
-                    }
-                    #(#optional_fixed)*
-                    #(#encode_variable)*
-                }
-                ::core::result::Result::Ok(())
-            }
-
-            fn decode_typed_document(
-                __r: &mut ::acc::Reader<'_>,
-                __opts: &::acc::Options,
-                __depth: usize,
-            ) -> ::core::result::Result<Self, ::acc::Error> {
-                if __depth > ::acc::MAX_DEPTH {
+            };
+            for (__i, (__k, _)) in __open_pairs.iter().enumerate() {
+                if __declared_names.contains(&__k.as_str()) {
                     return ::core::result::Result::Err(::acc::Error::Value(
-                        ::std::format!(
-                            "document: nesting exceeds {}",
-                            ::acc::MAX_DEPTH
-                        )
+                        ::std::format!("duplicate field {:?}", __k),
                     ));
                 }
-                let __optional_count: usize = #optional_count;
-                let __flexible = __optional_count > 0 #(#flexible_terms)*;
-                #(#locals)*
-                #(#decode_required_fixed)*
-                let mut __present_bits: u64 = 0;
-                if __flexible {
-                    let __flags = __r.get_u8()?;
-                    if __flags & 0b1111_1000 != 0 {
-                        return ::core::result::Result::Err(::acc::Error::Value(
-                            ::std::format!(
-                                "document: flags byte has reserved bits set ({__flags:#04x})"
-                            )
-                        ));
-                    }
-                    let __bit0 = (__flags & 0b0000_0001) != 0;
-                    let __bit1 = (__flags & 0b0000_0010) != 0;
-                    let __bit2 = (__flags & 0b0000_0100) != 0;
-                    if __bit2 {
-                        return ::core::result::Result::Err(::acc::Error::Value(
-                            "document: root variant segment present but the schema has no open half"
-                                .into(),
-                        ));
-                    }
-                    if __bit0 {
-                        if __optional_count == 0 {
-                            return ::core::result::Result::Err(::acc::Error::Value(
-                                "document: flags bit 0 set but the schema has no optional fields"
-                                    .into(),
-                            ));
+                if __open_pairs[..__i].iter().any(|(__pk, _)| __pk == __k) {
+                    return ::core::result::Result::Err(::acc::Error::Value(
+                        ::std::format!("duplicate map key {:?}", __k),
+                    ));
+                }
+            }
+            let __open_present = !__open_pairs.is_empty();
+        }
+    } else {
+        quote! {}
+    };
+    let encode_flags_bit = if open {
+        quote! { | ((__open_present as u8) << 2) }
+    } else {
+        quote! {}
+    };
+    let encode_open_segment = if open {
+        quote! {
+            if __open_present {
+                <::acc::Value as ::acc::TypedCell>::encode_typed_cell(
+                    __extras,
+                    __w,
+                    __opts,
+                    __depth + 1,
+                )?;
+            }
+        }
+    } else {
+        quote! {}
+    };
+    let decode_open_init = if open {
+        quote! {
+            let mut __extras = ::acc::Value::Map(::std::vec::Vec::new());
+        }
+    } else {
+        quote! {}
+    };
+    let decode_bit2 = if open {
+        quote! {
+            if __bit2 {
+                let __segment = <::acc::Value as ::acc::TypedCell>::decode_typed_cell(
+                    __r,
+                    __opts,
+                    __depth + 1,
+                )?;
+                let __declared_names: &[&str] = &[#(#field_names),*];
+                match __segment {
+                    ::acc::Value::Null => {}
+                    ::acc::Value::Map(__pairs) => {
+                        for (__i, (__k, _)) in __pairs.iter().enumerate() {
+                            if __declared_names.contains(&__k.as_str()) {
+                                return ::core::result::Result::Err(::acc::Error::Value(
+                                    ::std::format!("duplicate field {:?}", __k),
+                                ));
+                            }
+                            if __pairs[..__i].iter().any(|(__pk, _)| __pk == __k) {
+                                return ::core::result::Result::Err(::acc::Error::Value(
+                                    ::std::format!("duplicate map key {:?}", __k),
+                                ));
+                            }
                         }
-                        let __bits = ::acc::read_bits(__r, __optional_count)?;
-                        if __optional_count < 64 && (__bits >> __optional_count) != 0 {
-                            return ::core::result::Result::Err(::acc::Error::Value(
-                                "document: presence bitmap has bits set above the optional field count"
-                                    .into(),
-                            ));
-                        }
-                        __present_bits = __bits;
+                        __extras = ::acc::Value::Map(__pairs);
                     }
-                    #(#decode_optional_fixed)*
-                    let mut __expected_variable = false;
-                    #(#decode_variable)*
-                    if __bit1 != __expected_variable {
+                    _ => {
                         return ::core::result::Result::Err(::acc::Error::Value(
-                            "document: flags bit 1 disagrees with the present variable fields"
-                                .into(),
+                            "root variant segment must be a variant map or null"
+                                .to_string(),
                         ));
                     }
                 }
-                ::core::result::Result::Ok(Self {
-                    #(#construct_fields),*
-                })
             }
         }
+    } else {
+        quote! {
+            if __bit2 {
+                return ::core::result::Result::Err(::acc::Error::Value(
+                    "document: root variant segment present but the schema has no open half"
+                        .into(),
+                ));
+            }
+        }
+    };
+    let decode_return = if open {
+        quote! {
+            ::core::result::Result::Ok((
+                Self { #(#construct_fields),* },
+                __extras,
+            ))
+        }
+    } else {
+        quote! {
+            ::core::result::Result::Ok(Self {
+                #(#construct_fields),*
+            })
+        }
+    };
+    let encode_body = quote! {
+        if __depth > ::acc::MAX_DEPTH {
+            return ::core::result::Result::Err(::acc::Error::Value(
+                ::std::format!(
+                    "document: nesting exceeds {}",
+                    ::acc::MAX_DEPTH
+                )
+            ));
+        }
+        #encode_open_prelude
+        let mut __has_optional_present = false;
+        #(#optional_present)*
+        let __flexible = #flexible_expr;
+        let mut __has_variable = false;
+        #(#has_variable)*
+        #(#required_fixed)*
+        if __flexible {
+            let __flags = (__has_optional_present as u8)
+                | ((__has_variable as u8) << 1)
+                #encode_flags_bit;
+            __w.put_u8(__flags);
+            if __has_optional_present {
+                let mut __bits: u64 = 0;
+                #(#optional_bits)*
+                ::acc::write_bits(__w, __bits, #optional_count);
+            }
+            #(#optional_fixed)*
+            #encode_open_segment
+            #(#encode_variable)*
+        }
+        ::core::result::Result::Ok(())
+    };
+    let decode_body = quote! {
+        if __depth > ::acc::MAX_DEPTH {
+            return ::core::result::Result::Err(::acc::Error::Value(
+                ::std::format!(
+                    "document: nesting exceeds {}",
+                    ::acc::MAX_DEPTH
+                )
+            ));
+        }
+        let __optional_count: usize = #optional_count;
+        let __flexible = #flexible_expr;
+        #decode_open_init
+        #(#locals)*
+        #(#decode_required_fixed)*
+        let mut __present_bits: u64 = 0;
+        if __flexible {
+            let __flags = __r.get_u8()?;
+            if __flags & 0b1111_1000 != 0 {
+                return ::core::result::Result::Err(::acc::Error::Value(
+                    ::std::format!(
+                        "document: flags byte has reserved bits set ({__flags:#04x})"
+                    )
+                ));
+            }
+            let __bit0 = (__flags & 0b0000_0001) != 0;
+            let __bit1 = (__flags & 0b0000_0010) != 0;
+            let __bit2 = (__flags & 0b0000_0100) != 0;
+            if __bit0 {
+                if __optional_count == 0 {
+                    return ::core::result::Result::Err(::acc::Error::Value(
+                        "document: flags bit 0 set but the schema has no optional fields"
+                            .into(),
+                    ));
+                }
+                let __bits = ::acc::read_bits(__r, __optional_count)?;
+                if __optional_count < 64 && (__bits >> __optional_count) != 0 {
+                    return ::core::result::Result::Err(::acc::Error::Value(
+                        "document: presence bitmap has bits set above the optional field count"
+                            .into(),
+                    ));
+                }
+                __present_bits = __bits;
+            }
+            #(#decode_optional_fixed)*
+            #decode_bit2
+            let mut __expected_variable = false;
+            #(#decode_variable)*
+            if __bit1 != __expected_variable {
+                return ::core::result::Result::Err(::acc::Error::Value(
+                    "document: flags bit 1 disagrees with the present variable fields"
+                        .into(),
+                ));
+            }
+        }
+        #decode_return
+    };
+    let impls = if open {
+        quote! {
+            impl ::acc::TypedOpenDocument for #ident {
+                fn typed_spec(__opts: &::acc::Options) -> ::acc::Spec {
+                    ::acc::Spec::Struct {
+                        fields: ::std::vec![ #(#spec_fields),* ],
+                        open: #spec_open,
+                    }
+                }
 
-        impl ::acc::TypedCell for #ident {
-            fn fixed_width(_opts: &::acc::Options) -> ::core::option::Option<usize> {
-                ::core::option::Option::None
-            }
-            fn typed_spec(__opts: &::acc::Options) -> ::acc::Spec {
-                <Self as ::acc::TypedDocument>::typed_spec(__opts)
-            }
-            fn encode_typed_cell(
-                &self,
-                __w: &mut ::acc::Writer,
-                __opts: &::acc::Options,
-                __depth: usize,
-            ) -> ::core::result::Result<(), ::acc::Error> {
-                ::acc::encode_typed_document_cell_with(self, __w, __opts, __depth)
-            }
-            fn decode_typed_cell(
-                __r: &mut ::acc::Reader<'_>,
-                __opts: &::acc::Options,
-                __depth: usize,
-            ) -> ::core::result::Result<Self, ::acc::Error> {
-                ::acc::decode_typed_document_cell_with(__r, __opts, __depth)
+                fn encode_typed_open_document(
+                    &self,
+                    __extras: &::acc::Value,
+                    __w: &mut ::acc::Writer,
+                    __opts: &::acc::Options,
+                    __depth: usize,
+                ) -> ::core::result::Result<(), ::acc::Error> {
+                    #encode_body
+                }
+
+                fn decode_typed_open_document(
+                    __r: &mut ::acc::Reader<'_>,
+                    __opts: &::acc::Options,
+                    __depth: usize,
+                ) -> ::core::result::Result<(Self, ::acc::Value), ::acc::Error> {
+                    #decode_body
+                }
             }
         }
-    })
+    } else {
+        quote! {
+            impl ::acc::TypedDocument for #ident {
+                fn typed_spec(__opts: &::acc::Options) -> ::acc::Spec {
+                    ::acc::Spec::Struct {
+                        fields: ::std::vec![ #(#spec_fields),* ],
+                        open: #spec_open,
+                    }
+                }
+
+                fn encode_typed_document(
+                    &self,
+                    __w: &mut ::acc::Writer,
+                    __opts: &::acc::Options,
+                    __depth: usize,
+                ) -> ::core::result::Result<(), ::acc::Error> {
+                    #encode_body
+                }
+
+                fn decode_typed_document(
+                    __r: &mut ::acc::Reader<'_>,
+                    __opts: &::acc::Options,
+                    __depth: usize,
+                ) -> ::core::result::Result<Self, ::acc::Error> {
+                    #decode_body
+                }
+            }
+
+            impl ::acc::TypedCell for #ident {
+                fn fixed_width(_opts: &::acc::Options) -> ::core::option::Option<usize> {
+                    ::core::option::Option::None
+                }
+                fn typed_spec(__opts: &::acc::Options) -> ::acc::Spec {
+                    <Self as ::acc::TypedDocument>::typed_spec(__opts)
+                }
+                fn encode_typed_cell(
+                    &self,
+                    __w: &mut ::acc::Writer,
+                    __opts: &::acc::Options,
+                    __depth: usize,
+                ) -> ::core::result::Result<(), ::acc::Error> {
+                    ::acc::encode_typed_document_cell_with(self, __w, __opts, __depth)
+                }
+                fn decode_typed_cell(
+                    __r: &mut ::acc::Reader<'_>,
+                    __opts: &::acc::Options,
+                    __depth: usize,
+                ) -> ::core::result::Result<Self, ::acc::Error> {
+                    ::acc::decode_typed_document_cell_with(__r, __opts, __depth)
+                }
+            }
+        }
+    };
+    Ok(impls)
 }
 
 #[cfg(test)]

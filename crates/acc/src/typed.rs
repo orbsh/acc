@@ -2950,6 +2950,71 @@ pub trait TypedDocument: Sized {
     ) -> Result<Self, Error>;
 }
 
+/// A Rust struct whose schema is an open struct (`Spec::Struct { open: true }`). The open half
+/// is carried beside the typed fields as `(T, Value)` — a variant map (or `Null`/empty map for
+/// no extras). The tuple implements [`TypedDocument`] / [`TypedCell`], so the closed and open
+/// shapes share the same byte-level entry points while their Rust API shape stays explicit.
+pub trait TypedOpenDocument: Sized {
+    /// The generated open struct schema under `opts` (`open: true`).
+    fn typed_spec(opts: &Options) -> Spec;
+    /// Write the typed document body and its root variant segment from `extras`.
+    fn encode_typed_open_document(
+        &self,
+        extras: &Value,
+        w: &mut Writer,
+        opts: &Options,
+        depth: usize,
+    ) -> Result<(), Error>;
+    /// Read a document body and its root variant segment. An absent segment decodes as an empty
+    /// map; `Null` also means no extras.
+    fn decode_typed_open_document(
+        r: &mut Reader<'_>,
+        opts: &Options,
+        depth: usize,
+    ) -> Result<(Self, Value), Error>;
+}
+
+impl<T: TypedOpenDocument> TypedDocument for (T, Value) {
+    fn typed_spec(opts: &Options) -> Spec {
+        T::typed_spec(opts)
+    }
+
+    fn encode_typed_document(
+        &self,
+        w: &mut Writer,
+        opts: &Options,
+        depth: usize,
+    ) -> Result<(), Error> {
+        T::encode_typed_open_document(&self.0, &self.1, w, opts, depth)
+    }
+
+    fn decode_typed_document(
+        r: &mut Reader<'_>,
+        opts: &Options,
+        depth: usize,
+    ) -> Result<Self, Error> {
+        T::decode_typed_open_document(r, opts, depth)
+    }
+}
+
+impl<T: TypedOpenDocument> TypedCell for (T, Value) {
+    fn fixed_width(_opts: &Options) -> Option<usize> {
+        None
+    }
+
+    fn typed_spec(opts: &Options) -> Spec {
+        T::typed_spec(opts)
+    }
+
+    fn encode_typed_cell(&self, w: &mut Writer, opts: &Options, depth: usize) -> Result<(), Error> {
+        encode_typed_document_cell_with(self, w, opts, depth)
+    }
+
+    fn decode_typed_cell(r: &mut Reader<'_>, opts: &Options, depth: usize) -> Result<Self, Error> {
+        decode_typed_document_cell_with(r, opts, depth)
+    }
+}
+
 /// Encode a generated Rust document as an unframed v10 typed document (default options: compact).
 pub fn encode_typed_bytes<T: TypedDocument>(value: &T) -> Result<Vec<u8>, Error> {
     encode_typed_bytes_with(value, &Options::default())

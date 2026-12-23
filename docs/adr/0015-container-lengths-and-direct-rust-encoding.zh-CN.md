@@ -35,4 +35,5 @@ v9 的容器存元素个数（count）。v10 只存一个字节长度（typed `l
 - `AccWire` 声明层不受影响，继续使用基于 count 的声明布局；它没有 `payload_len` 成本，保持 v9 的性能。`AccTyped` 是 Rust 类型可选的 v10 typed 布局。
 - 回填代价：小载荷只覆盖单字节占位，不拷贝；大于等于 128 字节的载荷会原地移动一次该容器的载荷；多层嵌套且每层前缀都扩宽时，内层字节可能每层祖先都移动一次。若某类负载被巨大的嵌套容器主导，下一步可对这些形状退回单遍缓存长度计划；逐容器临时缓冲仍不作为通用路径。
 - 解码性能：变长容器没有精确元素个数，`Vec`/`BTreeMap` 只能按 payload 长度启发式或动态扩容；换取有界 sub-reader 和 O(1) 跳过。常数量级的取舍，不是算法复杂度变化。
+- Open typed 文档：`#[acc(open)]` 把 schema 标为 open（`Spec::Struct { open: true }`），derive 生成 `TypedOpenDocument`；Rust 形状是 `(T, Value)`（extras 是 variant map，`Null` 也表示无），该元组实现 `TypedDocument` / `TypedCell`；空 map/`Null` 不写 root variant segment，也不堆分配。closed struct 仍是 `T` 并拒绝未知字段；open/closed 位是 schema 状态，从不按值推断。完全动态的数据用 `Spec::Variant` / `acc::Value`。
 - API 限制：`AccTyped` 只支持命名 struct，暂不支持泛型；`Option<T>` 表示字段可选而非独立 cell 类型；map key 目前是内联字符串（直接 typed 路径暂无 vocabulary scope）；`Dyn` 除 `acc::Value` 外尚未映射。默认 profile 是 `compact`；内置 profile 是固定预设（`fixed`、`compact`），目前唯一开关是无符号整数编码，`compact` 下 `u8` 和有符号整数仍保持定宽。`TypedDocumentFor<P>` / `TypedCellFor<P>` 公开，手写实现可复用相同的回填辅助函数；便捷 profile 方法生成在各个 derive 类型上。

@@ -29,7 +29,7 @@ ADR-0015 给 `AccTyped` 加了文档级 profile：带一个关联常量 `INT_ENC
 
 3. **API。** `encode_typed_bytes(&v)` / `decode_typed_bytes(bytes)` 签名不变，用 `Options::default()`（compact）。新增 `encode_typed_bytes_with(&v, &opts)` / `decode_typed_bytes_with(bytes, &opts)`；嵌套格辅助函数改为 `encode_typed_document_cell[_with]` / `decode_typed_document_cell[_with]`。删除 `*_as::<T, P>` 函数、`TypedProfile`、`FixedProfile`、`VintProfile`、`DefaultProfile`、`TypedCellFor`、`TypedDocumentFor`。
 
-4. **derive 不再接编码属性。** `#[derive(AccTyped)]` 只生成 `TypedDocument` 与 `TypedCell` 实现；`AccTyped` 类型上写 `#[acc(...)]` 是编译错误，提示改传 `Options`。生成器（okm 的 derive 或任何宏）发出带选项值的调用，不吐属性串。
+4. **derive 不再接编码属性。** `#[derive(AccTyped)]` 生成 typed 实现；唯一接受的 `#[acc(...)]` 标记是 `#[acc(open)]`，它声明 schema 的 open root variant segment（`Spec::Struct { open: true }`，对应 `TypedOpenDocument` 和 `(T, Value)` 形状），不是编码 profile。其它 `#[acc(...)]` 属性是编译错误，提示改传 `Options`。生成器（okm 的 derive 或任何宏）发出带选项值的调用，不吐编码属性串。
 
 5. **wire 格式不变。** 选项只在 v10 已有的 kind 之间选择：`IntEncoding::Fixed` 把 `u16` / `u32` / `u64` 映到 `U16` / `U32` / `U64` 定宽格；`IntEncoding::Vint` 映到 `Vint(2)` / `Vint(4)` / `Vint(8)` 变长格（`u8` 与有符号整数保持定宽）。schema 仍记录结果 kind、仍是契约；解码必须拿到与编码相同的选项（不匹配时 schema/格校验失败，与以前的 profile 不匹配一样）。`VERSION` 仍是 10。
 

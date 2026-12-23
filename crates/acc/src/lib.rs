@@ -60,11 +60,11 @@ pub use access::{
 };
 pub use schema_vocab::{SchemaVocab, SchemaVocabs};
 pub use typed::{
-    Field, IntEncoding, Options, Spec, TypedCell, TypedDocument, TypedRecords, decode_typed_bytes,
-    decode_typed_bytes_with, decode_typed_document_cell, decode_typed_document_cell_with,
-    decode_value_with_spec, decode_with_spec, encode_typed_bytes, encode_typed_bytes_with,
-    encode_typed_document_cell, encode_typed_document_cell_with, encode_value_with_spec,
-    encode_with_spec,
+    Field, IntEncoding, Options, Spec, TypedCell, TypedDocument, TypedOpenDocument, TypedRecords,
+    decode_typed_bytes, decode_typed_bytes_with, decode_typed_document_cell,
+    decode_typed_document_cell_with, decode_value_with_spec, decode_with_spec, encode_typed_bytes,
+    encode_typed_bytes_with, encode_typed_document_cell, encode_typed_document_cell_with,
+    encode_value_with_spec, encode_with_spec,
 };
 pub use value::Value;
 pub use vocab::{Vocab, VocabId, Vocabs};

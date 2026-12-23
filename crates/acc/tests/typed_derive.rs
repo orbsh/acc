@@ -207,6 +207,112 @@ fn typed_field(name: &str, ty: Spec, optional: bool) -> acc::Field {
     }
 }
 
+#[derive(Debug, PartialEq, Clone, acc_derive::AccTyped)]
+#[acc(open)]
+struct OpenRow {
+    id: u64,
+    name: String,
+    note: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Clone, acc_derive::AccTyped)]
+struct HasOpen {
+    id: u32,
+    inner: (OpenRow, acc::Value),
+}
+
+fn open_extras() -> acc::Value {
+    acc::Value::Map(vec![
+        ("tag".to_string(), acc::Value::Str("x".to_string())),
+        ("n".to_string(), acc::Value::Int(7)),
+    ])
+}
+
+#[test]
+fn typed_derive_open_document_roundtrips_with_extras_tuple() {
+    let row = OpenRow {
+        id: 1000,
+        name: "user-0000".to_string(),
+        note: Some("t0".to_string()),
+    };
+    let extras = open_extras();
+    let spec = <OpenRow as acc::TypedOpenDocument>::typed_spec(&Options::default());
+    assert!(matches!(spec, Spec::Struct { open: true, .. }));
+    let pair = (row.clone(), extras.clone());
+    let bytes = encode_typed_bytes(&pair).unwrap();
+    let json = json!({
+        "id": 1000u64,
+        "name": "user-0000",
+        "note": "t0",
+        "tag": "x",
+        "n": 7,
+    });
+    assert_eq!(bytes, encode_with_spec(&spec, &json, None).unwrap());
+    assert_eq!(
+        decode_typed_bytes::<(OpenRow, acc::Value)>(&bytes).unwrap(),
+        pair
+    );
+    assert_eq!(decode_with_spec(&spec, &bytes, None).unwrap(), json);
+}
+
+#[test]
+fn typed_derive_open_document_empty_extras_has_no_wire_segment() {
+    let row = OpenRow {
+        id: 1,
+        name: "n".to_string(),
+        note: None,
+    };
+    let spec = <OpenRow as acc::TypedOpenDocument>::typed_spec(&Options::default());
+    let empty = (row.clone(), acc::Value::Map(Vec::new()));
+    let bytes = encode_typed_bytes(&empty).unwrap();
+    let json = json!({"id": 1u64, "name": "n"});
+    assert_eq!(bytes, encode_with_spec(&spec, &json, None).unwrap());
+    assert_eq!(
+        decode_typed_bytes::<(OpenRow, acc::Value)>(&bytes).unwrap(),
+        empty
+    );
+    let null_extras = (row.clone(), acc::Value::Null);
+    let null_bytes = encode_typed_bytes(&null_extras).unwrap();
+    assert_eq!(null_bytes, bytes);
+    assert_eq!(
+        decode_typed_bytes::<(OpenRow, acc::Value)>(&null_bytes).unwrap(),
+        empty
+    );
+}
+
+#[test]
+fn typed_derive_open_document_refuses_bad_extras() {
+    let row = OpenRow {
+        id: 1,
+        name: "n".to_string(),
+        note: None,
+    };
+    assert!(encode_typed_bytes(&(row.clone(), acc::Value::Uint(1))).is_err());
+    let collision = acc::Value::Map(vec![("id".to_string(), acc::Value::Uint(2))]);
+    assert!(encode_typed_bytes(&(row.clone(), collision)).is_err());
+    let dup = acc::Value::Map(vec![
+        ("x".to_string(), acc::Value::Uint(1)),
+        ("x".to_string(), acc::Value::Uint(2)),
+    ]);
+    assert!(encode_typed_bytes(&(row, dup)).is_err());
+}
+
+#[test]
+fn typed_derive_nested_open_document_cell_roundtrips() {
+    let row = OpenRow {
+        id: 8,
+        name: "inner".to_string(),
+        note: None,
+    };
+    let extras = open_extras();
+    let outer = HasOpen {
+        id: 3,
+        inner: (row, extras),
+    };
+    let bytes = encode_typed_bytes(&outer).unwrap();
+    assert_eq!(decode_typed_bytes::<HasOpen>(&bytes).unwrap(), outer);
+}
+
 #[test]
 fn runtime_options_select_fixed_and_vint_layouts() {
     let row = OptionRow {
