@@ -9,8 +9,8 @@
 )]
 
 use acc::{
-    FixedProfile, Spec, TypedDocument, VintProfile, decode_typed_bytes, decode_typed_bytes_as,
-    decode_with_spec, encode_typed_bytes, encode_typed_bytes_as, encode_with_spec,
+    IntEncoding, Options, Spec, TypedDocument, decode_typed_bytes, decode_typed_bytes_with,
+    decode_with_spec, encode_typed_bytes, encode_typed_bytes_with, encode_with_spec,
 };
 use serde_json::{Map, Value as JsonValue, json};
 use std::collections::BTreeMap;
@@ -89,7 +89,7 @@ fn typed_derive_wire_matches_schema_document() {
             label: "nested".to_string(),
         },
     };
-    let spec = Row::typed_spec();
+    let spec = Row::typed_spec(&Options::default());
     let direct = encode_typed_bytes(&row).unwrap();
     let via_schema = encode_with_spec(&spec, &row_json(Some("t0")), None).unwrap();
     assert_eq!(direct, via_schema);
@@ -121,7 +121,7 @@ fn typed_derive_optional_absent_and_present() {
     let bytes = encode_typed_bytes(&row).unwrap();
     assert_eq!(
         bytes,
-        encode_with_spec(&Row::typed_spec(), &row_json(None), None).unwrap()
+        encode_with_spec(&Row::typed_spec(&Options::default()), &row_json(None), None).unwrap()
     );
     assert_eq!(decode_typed_bytes::<Row>(&bytes).unwrap(), row);
 }
@@ -136,7 +136,7 @@ fn typed_derive_optional_fixed_fields() {
     let bytes = encode_typed_bytes(&row).unwrap();
     assert_eq!(
         bytes,
-        encode_with_spec(&OptionalFixed::typed_spec(), &json, None).unwrap()
+        encode_with_spec(&OptionalFixed::typed_spec(&Options::default()), &json, None).unwrap()
     );
     assert_eq!(decode_typed_bytes::<OptionalFixed>(&bytes).unwrap(), row);
 
@@ -144,7 +144,12 @@ fn typed_derive_optional_fixed_fields() {
     let bytes = encode_typed_bytes(&absent).unwrap();
     assert_eq!(
         bytes,
-        encode_with_spec(&OptionalFixed::typed_spec(), &json!({"a": 9}), None).unwrap()
+        encode_with_spec(
+            &OptionalFixed::typed_spec(&Options::default()),
+            &json!({"a": 9}),
+            None
+        )
+        .unwrap()
     );
     assert_eq!(decode_typed_bytes::<OptionalFixed>(&bytes).unwrap(), absent);
 }
@@ -163,7 +168,7 @@ fn typed_derive_widens_payload_len_with_in_place_shift() {
     let bytes = encode_typed_bytes(&big).unwrap();
     assert_eq!(
         bytes,
-        encode_with_spec(&Big::typed_spec(), &json, None).unwrap()
+        encode_with_spec(&Big::typed_spec(&Options::default()), &json, None).unwrap()
     );
     assert_eq!(decode_typed_bytes::<Big>(&bytes).unwrap(), big);
 }
@@ -179,23 +184,19 @@ fn nested_struct_cell_uses_payload_len_and_roundtrips() {
 }
 
 #[derive(Debug, PartialEq, Clone, acc_derive::AccTyped)]
-#[acc(profile = "fixed")]
-#[acc(profile = "compact")]
-struct ProfileInner {
+struct OptionInner {
     code: u32,
     label: String,
 }
 
 #[derive(Debug, PartialEq, Clone, acc_derive::AccTyped)]
-#[acc(profile = "fixed")]
-#[acc(profile = "compact")]
-struct ProfileRow {
+struct OptionRow {
     id: u64,
     count: u32,
     small: u16,
     name: String,
     active: bool,
-    inner: ProfileInner,
+    inner: OptionInner,
 }
 
 fn typed_field(name: &str, ty: Spec, optional: bool) -> acc::Field {
@@ -207,14 +208,14 @@ fn typed_field(name: &str, ty: Spec, optional: bool) -> acc::Field {
 }
 
 #[test]
-fn document_level_profiles_generate_fixed_and_vint_layouts() {
-    let row = ProfileRow {
+fn runtime_options_select_fixed_and_vint_layouts() {
+    let row = OptionRow {
         id: 5,
         count: 9,
         small: 7,
         name: "n".to_string(),
         active: true,
-        inner: ProfileInner {
+        inner: OptionInner {
             code: 3,
             label: "x".to_string(),
         },
@@ -246,7 +247,7 @@ fn document_level_profiles_generate_fixed_and_vint_layouts() {
         ],
         open: false,
     };
-    assert_eq!(ProfileRow::typed_spec_compact(), expected_compact);
+    assert_eq!(OptionRow::typed_spec(&Options::COMPACT), expected_compact);
 
     let fixed_inner = Spec::Struct {
         fields: vec![
@@ -266,11 +267,22 @@ fn document_level_profiles_generate_fixed_and_vint_layouts() {
         ],
         open: false,
     };
-    assert_eq!(ProfileRow::typed_spec_fixed(), expected_fixed);
-    assert_eq!(ProfileRow::typed_spec(), expected_compact);
+    assert_eq!(OptionRow::typed_spec(&Options::FIXED), expected_fixed);
+    assert_eq!(OptionRow::typed_spec(&Options::default()), expected_compact);
+    assert_eq!(Options::default(), Options::COMPACT);
+    assert_eq!(Options::default().int_encoding(), IntEncoding::Vint);
+    assert_eq!(Options::FIXED.int_encoding(), IntEncoding::Fixed);
+    assert_eq!(
+        Options::default().with_int_encoding(IntEncoding::Fixed),
+        Options::FIXED
+    );
+    assert_eq!(
+        Options::FIXED.with_int_encoding(IntEncoding::Vint),
+        Options::COMPACT
+    );
 
-    let fixed = row.encode_fixed().unwrap();
-    let compact = row.encode_compact().unwrap();
+    let fixed = encode_typed_bytes_with(&row, &Options::FIXED).unwrap();
+    let compact = encode_typed_bytes(&row).unwrap();
     assert_eq!(
         fixed,
         encode_with_spec(&expected_fixed, &json, None).unwrap()
@@ -280,20 +292,23 @@ fn document_level_profiles_generate_fixed_and_vint_layouts() {
         encode_with_spec(&expected_compact, &json, None).unwrap()
     );
     assert!(compact.len() < fixed.len());
-    assert_eq!(ProfileRow::decode_fixed(&fixed).unwrap(), row);
-    assert_eq!(ProfileRow::decode_compact(&compact).unwrap(), row);
     assert_eq!(
-        encode_typed_bytes_as::<ProfileRow, FixedProfile>(&row).unwrap(),
-        fixed
+        decode_typed_bytes_with::<OptionRow>(&fixed, &Options::FIXED).unwrap(),
+        row
     );
+    assert_eq!(decode_typed_bytes::<OptionRow>(&compact).unwrap(), row);
     assert_eq!(
-        encode_typed_bytes_as::<ProfileRow, VintProfile>(&row).unwrap(),
+        encode_typed_bytes_with(&row, &Options::COMPACT).unwrap(),
         compact
     );
     assert_eq!(
-        decode_typed_bytes_as::<ProfileRow, VintProfile>(&compact).unwrap(),
-        row
+        encode_typed_bytes_with(
+            &row,
+            &Options::default().with_int_encoding(IntEncoding::Fixed)
+        )
+        .unwrap(),
+        fixed
     );
-    assert_eq!(encode_typed_bytes(&row).unwrap(), compact);
-    assert_eq!(decode_typed_bytes::<ProfileRow>(&compact).unwrap(), row);
+    // Decoding with the other options must fail the layout check.
+    assert!(decode_typed_bytes_with::<OptionRow>(&compact, &Options::FIXED).is_err());
 }

@@ -1,52 +1,7 @@
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
-use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
-use syn::{Data, DeriveInput, Fields, GenericArgument, LitStr, PathArguments, Token, Type};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ProfileInts {
-    Fixed,
-    Vint,
-}
-
-struct ProfileDef {
-    name: &'static str,
-    ints: ProfileInts,
-}
-
-impl Parse for ProfileDef {
-    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let key: syn::Ident = input.parse()?;
-        if key != "profile" {
-            return Err(syn::Error::new(
-                key.span(),
-                "AccTyped attribute expects `profile = \"fixed\"|\"compact\"`",
-            ));
-        }
-        input.parse::<Token![=]>()?;
-        let value: LitStr = input.parse()?;
-        if !input.is_empty() {
-            return Err(
-                input.error("profile attribute takes only `profile = \"fixed\"|\"compact\"`")
-            );
-        }
-        match value.value().as_str() {
-            "fixed" => Ok(ProfileDef {
-                name: "fixed",
-                ints: ProfileInts::Fixed,
-            }),
-            "compact" => Ok(ProfileDef {
-                name: "compact",
-                ints: ProfileInts::Vint,
-            }),
-            other => Err(syn::Error::new(
-                value.span(),
-                format!("unknown profile `{other}` (expected `fixed` or `compact`)"),
-            )),
-        }
-    }
-}
+use syn::{Data, DeriveInput, Fields, GenericArgument, PathArguments, Type};
 
 struct TypedField {
     member: syn::Member,
@@ -119,18 +74,11 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
         ));
     };
     let ident = &input.ident;
-    let mut profiles: Vec<ProfileDef> = Vec::new();
-    for attr in &input.attrs {
-        if attr.path().is_ident("acc") {
-            let profile: ProfileDef = attr.parse_args()?;
-            if profiles.iter().any(|p| p.name == profile.name) {
-                return Err(syn::Error::new(
-                    attr.span(),
-                    format!("duplicate AccTyped profile `{}`", profile.name),
-                ));
-            }
-            profiles.push(profile);
-        }
+    if let Some(attr) = input.attrs.iter().find(|attr| attr.path().is_ident("acc")) {
+        return Err(syn::Error::new(
+            attr.span(),
+            "AccTyped takes no encoding attribute; pass `Options` to `encode_typed_bytes_with` / `decode_typed_bytes_with` (or `Options::FIXED`)",
+        ));
     }
     let fields = collect_fields(&data.fields)?;
     let optional_count = fields.iter().filter(|f| f.optional).count();
@@ -140,29 +88,6 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
             "AccTyped supports at most 64 optional fields",
         ));
     }
-    let profile_methods: Vec<TokenStream2> = profiles
-        .iter()
-        .map(|p| {
-            let encode = format_ident!("encode_{}", p.name);
-            let decode = format_ident!("decode_{}", p.name);
-            let spec = format_ident!("typed_spec_{}", p.name);
-            let marker = match p.ints {
-                ProfileInts::Fixed => quote! { ::acc::FixedProfile },
-                ProfileInts::Vint => quote! { ::acc::VintProfile },
-            };
-            quote! {
-                pub fn #encode(&self) -> ::core::result::Result<::std::vec::Vec<u8>, ::acc::Error> {
-                    ::acc::encode_typed_bytes_as::<Self, #marker>(self)
-                }
-                pub fn #decode(bytes: &[u8]) -> ::core::result::Result<Self, ::acc::Error> {
-                    ::acc::decode_typed_bytes_as::<Self, #marker>(bytes)
-                }
-                pub fn #spec() -> ::acc::Spec {
-                    <Self as ::acc::TypedDocumentFor<#marker>>::typed_spec()
-                }
-            }
-        })
-        .collect();
 
     let spec_fields: Vec<TokenStream2> = fields
         .iter()
@@ -173,7 +98,7 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
             quote! {
                 ::acc::Field {
                     name: ::std::string::String::from(#name),
-                    ty: <#ty as ::acc::TypedCellFor<__P>>::typed_spec(),
+                    ty: <#ty as ::acc::TypedCell>::typed_spec(__opts),
                     optional: #optional,
                 }
             }
@@ -197,7 +122,7 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
         .iter()
         .map(|f| {
             let ty = &f.cell_ty;
-            quote! { || <#ty as ::acc::TypedCellFor<__P>>::FIXED_WIDTH.is_none() }
+            quote! { || <#ty as ::acc::TypedCell>::fixed_width(__opts).is_none() }
         })
         .collect();
 
@@ -209,12 +134,12 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
             if f.optional {
                 quote! {
                     if self.#member.is_some() {
-                        __has_variable |= <#ty as ::acc::TypedCellFor<__P>>::FIXED_WIDTH.is_none();
+                        __has_variable |= <#ty as ::acc::TypedCell>::fixed_width(__opts).is_none();
                     }
                 }
             } else {
                 quote! {
-                    __has_variable |= <#ty as ::acc::TypedCellFor<__P>>::FIXED_WIDTH.is_none();
+                    __has_variable |= <#ty as ::acc::TypedCell>::fixed_width(__opts).is_none();
                 }
             }
         })
@@ -227,10 +152,11 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
             let member = &f.member;
             let ty = &f.cell_ty;
             quote! {
-                if <#ty as ::acc::TypedCellFor<__P>>::FIXED_WIDTH.is_some() {
-                    <#ty as ::acc::TypedCellFor<__P>>::encode_typed_cell(
+                if <#ty as ::acc::TypedCell>::fixed_width(__opts).is_some() {
+                    <#ty as ::acc::TypedCell>::encode_typed_cell(
                         &self.#member,
                         __w,
+                        __opts,
                         __depth + 1,
                     )?;
                 }
@@ -261,10 +187,11 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
             let ty = &f.cell_ty;
             quote! {
                 if let ::core::option::Option::Some(__v) = &self.#member {
-                    if <#ty as ::acc::TypedCellFor<__P>>::FIXED_WIDTH.is_some() {
-                        <#ty as ::acc::TypedCellFor<__P>>::encode_typed_cell(
+                    if <#ty as ::acc::TypedCell>::fixed_width(__opts).is_some() {
+                        <#ty as ::acc::TypedCell>::encode_typed_cell(
                             __v,
                             __w,
+                            __opts,
                             __depth + 1,
                         )?;
                     }
@@ -281,10 +208,11 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
             if f.optional {
                 quote! {
                     if let ::core::option::Option::Some(__v) = &self.#member {
-                        if <#ty as ::acc::TypedCellFor<__P>>::FIXED_WIDTH.is_none() {
-                            <#ty as ::acc::TypedCellFor<__P>>::encode_typed_cell(
+                        if <#ty as ::acc::TypedCell>::fixed_width(__opts).is_none() {
+                            <#ty as ::acc::TypedCell>::encode_typed_cell(
                                 __v,
                                 __w,
+                                __opts,
                                 __depth + 1,
                             )?;
                         }
@@ -292,10 +220,11 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 }
             } else {
                 quote! {
-                    if <#ty as ::acc::TypedCellFor<__P>>::FIXED_WIDTH.is_none() {
-                        <#ty as ::acc::TypedCellFor<__P>>::encode_typed_cell(
+                    if <#ty as ::acc::TypedCell>::fixed_width(__opts).is_none() {
+                        <#ty as ::acc::TypedCell>::encode_typed_cell(
                             &self.#member,
                             __w,
+                            __opts,
                             __depth + 1,
                         )?;
                     }
@@ -324,10 +253,11 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
             let local = format_ident!("__f{}", i);
             let ty = &f.cell_ty;
             quote! {
-                if <#ty as ::acc::TypedCellFor<__P>>::FIXED_WIDTH.is_some() {
+                if <#ty as ::acc::TypedCell>::fixed_width(__opts).is_some() {
                     #local = ::core::option::Option::Some(
-                        <#ty as ::acc::TypedCellFor<__P>>::decode_typed_cell(
+                        <#ty as ::acc::TypedCell>::decode_typed_cell(
                             __r,
+                            __opts,
                             __depth + 1,
                         )?,
                     );
@@ -350,11 +280,12 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
             let ty = &f.cell_ty;
             quote! {
                 if (__present_bits & (1u64 << #bit)) != 0
-                    && <#ty as ::acc::TypedCellFor<__P>>::FIXED_WIDTH.is_some()
+                    && <#ty as ::acc::TypedCell>::fixed_width(__opts).is_some()
                 {
                     #local = ::core::option::Option::Some(
-                        <#ty as ::acc::TypedCellFor<__P>>::decode_typed_cell(
+                        <#ty as ::acc::TypedCell>::decode_typed_cell(
                             __r,
+                            __opts,
                             __depth + 1,
                         )?,
                     );
@@ -373,12 +304,13 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 let bit = fields.iter().take(i).filter(|x| x.optional).count() as u64;
                 quote! {
                     if (__present_bits & (1u64 << #bit)) != 0
-                        && <#ty as ::acc::TypedCellFor<__P>>::FIXED_WIDTH.is_none()
+                        && <#ty as ::acc::TypedCell>::fixed_width(__opts).is_none()
                     {
                         __expected_variable = true;
                         #local = ::core::option::Option::Some(
-                            <#ty as ::acc::TypedCellFor<__P>>::decode_typed_cell(
+                            <#ty as ::acc::TypedCell>::decode_typed_cell(
                                 __r,
+                                __opts,
                                 __depth + 1,
                             )?,
                         );
@@ -386,11 +318,12 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 }
             } else {
                 quote! {
-                    if <#ty as ::acc::TypedCellFor<__P>>::FIXED_WIDTH.is_none() {
+                    if <#ty as ::acc::TypedCell>::fixed_width(__opts).is_none() {
                         __expected_variable = true;
                         #local = ::core::option::Option::Some(
-                            <#ty as ::acc::TypedCellFor<__P>>::decode_typed_cell(
+                            <#ty as ::acc::TypedCell>::decode_typed_cell(
                                 __r,
+                                __opts,
                                 __depth + 1,
                             )?,
                         );
@@ -427,8 +360,8 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
         .collect();
 
     Ok(quote! {
-        impl<__P: ::acc::TypedProfile> ::acc::TypedDocumentFor<__P> for #ident {
-            fn typed_spec() -> ::acc::Spec {
+        impl ::acc::TypedDocument for #ident {
+            fn typed_spec(__opts: &::acc::Options) -> ::acc::Spec {
                 ::acc::Spec::Struct {
                     fields: ::std::vec![ #(#spec_fields),* ],
                     open: false,
@@ -438,6 +371,7 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
             fn encode_typed_document(
                 &self,
                 __w: &mut ::acc::Writer,
+                __opts: &::acc::Options,
                 __depth: usize,
             ) -> ::core::result::Result<(), ::acc::Error> {
                 if __depth > ::acc::MAX_DEPTH {
@@ -471,6 +405,7 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
             fn decode_typed_document(
                 __r: &mut ::acc::Reader<'_>,
+                __opts: &::acc::Options,
                 __depth: usize,
             ) -> ::core::result::Result<Self, ::acc::Error> {
                 if __depth > ::acc::MAX_DEPTH {
@@ -536,28 +471,43 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
             }
         }
 
-        impl<__P: ::acc::TypedProfile> ::acc::TypedCellFor<__P> for #ident {
-            const FIXED_WIDTH: ::core::option::Option<usize> = ::core::option::Option::None;
-            fn typed_spec() -> ::acc::Spec {
-                <Self as ::acc::TypedDocumentFor<__P>>::typed_spec()
+        impl ::acc::TypedCell for #ident {
+            fn fixed_width(_opts: &::acc::Options) -> ::core::option::Option<usize> {
+                ::core::option::Option::None
+            }
+            fn typed_spec(__opts: &::acc::Options) -> ::acc::Spec {
+                <Self as ::acc::TypedDocument>::typed_spec(__opts)
             }
             fn encode_typed_cell(
                 &self,
                 __w: &mut ::acc::Writer,
+                __opts: &::acc::Options,
                 __depth: usize,
             ) -> ::core::result::Result<(), ::acc::Error> {
-                ::acc::encode_typed_document_cell_as::<Self, __P>(self, __w, __depth)
+                ::acc::encode_typed_document_cell_with(self, __w, __opts, __depth)
             }
             fn decode_typed_cell(
                 __r: &mut ::acc::Reader<'_>,
+                __opts: &::acc::Options,
                 __depth: usize,
             ) -> ::core::result::Result<Self, ::acc::Error> {
-                ::acc::decode_typed_document_cell_as::<Self, __P>(__r, __depth)
+                ::acc::decode_typed_document_cell_with(__r, __opts, __depth)
             }
         }
-
-        impl #ident {
-            #(#profile_methods)*
-        }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syn::parse_str;
+
+    #[test]
+    fn profile_attribute_is_refused_with_options_hint() {
+        let input: DeriveInput =
+            parse_str("#[acc(profile = \"fixed\")] struct Row { a: u32 }").unwrap();
+        let err = derive_typed(&input).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("Options"), "{msg}");
+    }
 }

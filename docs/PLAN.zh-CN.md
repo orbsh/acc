@@ -85,10 +85,10 @@
 
 ## Phase 12 —— 运行时编码选项（ADR-0016）
 
-- [ ] `Options` 值（旋钮 `int_encoding`；`Default` = compact；`Options::COMPACT` / `Options::FIXED`；`with_int_encoding`）取代 `crates/acc/src/typed.rs` 里的 `TypedProfile` / marker 预设。
-- [ ] `TypedCell` / `TypedDocument` 去掉类型参数（`fixed_width(opts)`、`typed_spec(opts)`、encode/decode 带 `&Options`，随 `depth` 下传）；`encode_typed_bytes[_with]` / `decode_typed_bytes[_with]`；删除 `*_as::<T, P>`。
-- [ ] `AccTyped` derive 去掉 profile 属性解析和生成的 profile 方法；`AccTyped` struct 上的 `#[acc(...)]` 是编译错误并提示传 `Options`。
-- [ ] 测试：profile 测试改写为 `Options` 版本（compact/fixed 的 spec 与字节、`Options::FIXED`、builder 覆盖）；README/README.zh-CN 的声明面与 Ideas #7 更新；wire `VERSION` 仍为 10。
+- [x] `Options` 值（旋钮 `int_encoding`；`Default` = compact；`Options::COMPACT` / `Options::FIXED`；`with_int_encoding`）取代 `crates/acc/src/typed.rs` 里的 `TypedProfile` / marker 预设。
+- [x] `TypedCell` / `TypedDocument` 去掉类型参数（`fixed_width(opts)`、`typed_spec(opts)`、encode/decode 带 `&Options`，随 `depth` 下传）；`encode_typed_bytes[_with]` / `decode_typed_bytes[_with]`；删除 `*_as::<T, P>`。
+- [x] `AccTyped` derive 去掉 profile 属性解析和生成的 profile 方法；`AccTyped` struct 上的 `#[acc(...)]` 是编译错误并提示传 `Options`。
+- [x] 测试：profile 测试改写为 `Options` 版本（compact/fixed 的 spec 与字节、`Options::FIXED`、builder 覆盖）；README/README.zh-CN 的声明面与 Ideas #7 更新；wire `VERSION` 仍为 10。
 
 ## 阶段之外已落地
 

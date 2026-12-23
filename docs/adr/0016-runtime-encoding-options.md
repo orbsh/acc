@@ -2,7 +2,7 @@
 
 > **Languages:** English (primary) · [中文](0016-runtime-encoding-options.zh-CN.md)
 
-**Status:** Proposed (2026-12-23) — supersedes the `TypedProfile` / `#[acc(profile = ...)]` mechanism of [ADR-0015](0015-container-lengths-and-direct-rust-encoding.md); the layout, backfill and typed-trait decisions of ADR-0015 stand. Wire format unchanged (`VERSION` 10): options select kinds the format already has.
+**Status:** Accepted (2026-12-23) — landed in `crates/acc/src/typed.rs` (`Options`, `IntEncoding`, `TypedCell` / `TypedDocument` with `opts: &Options`, `encode_typed_bytes_with` / `decode_typed_bytes_with` and the document-cell helpers), `crates/acc/src/lib.rs` (re-exports) and `crates/acc_derive/src/typed.rs` (no encoding attribute; `#[acc(...)]` refused with an `Options` hint); tests in `crates/acc/tests/typed_derive.rs` plus the derive refusal unit test. Supersedes the `TypedProfile` / `#[acc(profile = ...)]` mechanism of [ADR-0015](0015-container-lengths-and-direct-rust-encoding.md); the layout, backfill and typed-trait decisions of ADR-0015 stand. Wire format unchanged (`VERSION` 10): options select kinds the format already has.
 
 ## Context
 

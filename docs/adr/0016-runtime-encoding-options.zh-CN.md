@@ -2,7 +2,7 @@
 
 > **语言：** [English](0016-runtime-encoding-options.md)（主版本） · 中文
 
-**状态：** Proposed（2026-12-23）——取代 [ADR-0015](0015-container-lengths-and-direct-rust-encoding.zh-CN.md) 的 `TypedProfile` / `#[acc(profile = ...)]` 机制；ADR-0015 的布局、回填与 typed trait 决策保留。wire 格式不变（`VERSION` 10）：选项只在格式已有的 kind 之间选择。
+**状态：** Accepted（2026-12-23）——已落地于 `crates/acc/src/typed.rs`（`Options`、`IntEncoding`、带 `opts: &Options` 的 `TypedCell` / `TypedDocument`、`encode_typed_bytes_with` / `decode_typed_bytes_with` 与文档格辅助函数）、`crates/acc/src/lib.rs`（重导出）与 `crates/acc_derive/src/typed.rs`（无编码属性；`#[acc(...)]` 拒收并提示 `Options`）；测试见 `crates/acc/tests/typed_derive.rs` 以及派生的拒收单元测试。取代 [ADR-0015](0015-container-lengths-and-direct-rust-encoding.zh-CN.md) 的 `TypedProfile` / `#[acc(profile = ...)]` 机制；ADR-0015 的布局、回填与 typed trait 决策保留。wire 格式不变（`VERSION` 10）：选项只在格式已有的 kind 之间选择。
 
 ## 背景
 

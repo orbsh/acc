@@ -89,10 +89,10 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 
 ## Phase 12 — runtime encoding options (ADR-0016)
 
-- [ ] `Options` value (`int_encoding` knob; `Default` = compact; `Options::COMPACT` / `Options::FIXED`; `with_int_encoding`) replaces `TypedProfile` / the marker presets in `crates/acc/src/typed.rs`.
-- [ ] `TypedCell` / `TypedDocument` lose the type parameter (`fixed_width(opts)`, `typed_spec(opts)`, encode/decode take `&Options`, threaded with `depth`); `encode_typed_bytes[_with]` / `decode_typed_bytes[_with]`; `*_as::<T, P>` removed.
-- [ ] `AccTyped` derive drops the profile attribute parser and generated profile methods; `#[acc(...)]` on an `AccTyped` struct is a compile error naming `Options`.
-- [ ] Tests: profile test rewritten over `Options` (compact/fixed specs and bytes, `Options::FIXED`, builder override); README/README.zh-CN declaration surface and Ideas #7 updated; wire `VERSION` stays 10.
+- [x] `Options` value (`int_encoding` knob; `Default` = compact; `Options::COMPACT` / `Options::FIXED`; `with_int_encoding`) replaces `TypedProfile` / the marker presets in `crates/acc/src/typed.rs`.
+- [x] `TypedCell` / `TypedDocument` lose the type parameter (`fixed_width(opts)`, `typed_spec(opts)`, encode/decode take `&Options`, threaded with `depth`); `encode_typed_bytes[_with]` / `decode_typed_bytes[_with]`; `*_as::<T, P>` removed.
+- [x] `AccTyped` derive drops the profile attribute parser and generated profile methods; `#[acc(...)]` on an `AccTyped` struct is a compile error naming `Options`.
+- [x] Tests: profile test rewritten over `Options` (compact/fixed specs and bytes, `Options::FIXED`, builder override); README/README.zh-CN declaration surface and Ideas #7 updated; wire `VERSION` stays 10.
 
 ## Landed outside the phases
 

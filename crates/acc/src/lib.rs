@@ -55,11 +55,10 @@ pub use access::{
 };
 pub use schema_vocab::{SchemaVocab, SchemaVocabs};
 pub use typed::{
-    DefaultProfile, Field, FixedProfile, IntEncoding, Spec, TypedCell, TypedCellFor, TypedDocument,
-    TypedDocumentFor, TypedProfile, TypedRecords, VintProfile, decode_typed_bytes,
-    decode_typed_bytes_as, decode_typed_document_cell, decode_typed_document_cell_as,
-    decode_value_with_spec, decode_with_spec, encode_typed_bytes, encode_typed_bytes_as,
-    encode_typed_document_cell, encode_typed_document_cell_as, encode_value_with_spec,
+    Field, IntEncoding, Options, Spec, TypedCell, TypedDocument, TypedRecords, decode_typed_bytes,
+    decode_typed_bytes_with, decode_typed_document_cell, decode_typed_document_cell_with,
+    decode_value_with_spec, decode_with_spec, encode_typed_bytes, encode_typed_bytes_with,
+    encode_typed_document_cell, encode_typed_document_cell_with, encode_value_with_spec,
     encode_with_spec,
 };
 pub use value::Value;
@@ -832,16 +831,6 @@ fn variant_map_pairs_payload_len(
         payload += variant_total_len(val, depth + 1, vocab)?;
     }
     Ok(payload)
-}
-
-/// Total encoded bytes of a variant map over borrowed entries (the open-root segment).
-pub(crate) fn variant_map_pairs_total_len(
-    pairs: &[(&str, &Value)],
-    depth: usize,
-    vocab: Option<&Vocab>,
-) -> Result<usize, Error> {
-    let payload = variant_map_pairs_payload_len(pairs, depth, vocab)?;
-    Ok(variant_head_len(payload) + payload)
 }
 
 /// Encode a variant map over borrowed entries directly (no intermediate `Value::Map` clone).
