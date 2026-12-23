@@ -12,7 +12,7 @@ schema 不是外部 IDL，也不是第二种线格式：它是带 tag 0（`TAG_S
 
 - **声明值（declared values）**：闭合类型按 schema 编码字段：可选字段用 presence 位图，位置化的值按声明顺序写入，没有字段名、没有类型字节、没有帧长度。`AccWire` 为 Rust 类型生成编解码（v10 值模型不动这一层）。
 - **Rust 直接 typed 值**：`AccTyped` 直接从 Rust 字段生成 v10 struct 文档布局（`TypedDocument` / `TypedCell`），对 `payload_len` 使用一字节乐观回填，不经过 JSON 或 `acc::Value` 树。布局选择是运行时 `Options` 值：`Options::default()`（或 `Options::COMPACT`）把无符号整数写成 vint，`Options::FIXED` 保持声明的定宽，`with_int_encoding` 在预设上派生变体；`encode_typed_bytes_with` / `decode_typed_bytes_with` 接收它（`encode_typed_bytes` / `decode_typed_bytes` 用默认值），嵌套类型跟随同一选项。旧的 `AccWire` 声明层保持不变。
-- **variant 层**：任意自描述值（null、bool、uint、int、f64、string、bytes、array、保序 map）带一个头字节 `payload_len << 4 | type`（载荷 0..14 内联，15 = 转义 vint），然后是负载；容器由长度定界、无 count，每个值都能只靠头字节跳过。这是无 schema 的逃生口。正常路径用原生 `acc::Value` 树（`encode_value_with_spec`/`decode_value_with_spec`）；`serde_json` 形态和 base64 只作为交换边界。
+- **variant 层**：任意自描述值（null、bool、uint、int、f64、string、bytes、array、保序 map）带一个头字节 `payload_len << 4 | type`（载荷 0..14 内联，15 = 转义 vint），然后是负载；容器由长度定界、无 count，每个值都能只靠头字节跳过。这是无 schema 的逃生口。正常路径用原生 `acc::Value` 树（`encode_value_with_spec`/`decode_value_with_spec`）；`serde_json` 形态和 base64 只作为交换边界。JSON 文本可以直接与 variant 字节互转、不建任何树：`encode_value_json` / `decode_value_json`（及 `_with_vocab`）一趟解析/写出，variant 头一字节回填（ADR-0017）。
 - **struct 文档**：schema 驱动的记录：一串按固定顺序排列的区域（`定宽 | flags | 存在位图 | 可选定宽 | 根 variant 段 | 变长格`），格无 tag、定宽格无长度、变长格自定界。开放根半是一个 variant 值。
 - **Records**：variant 层里的同构记录数组：字段名写一次，然后每行一个 variant 值列表。自描述，不需要外部 schema。
 - **类型化 collection / Typed records**：带 schema 的同质容器：`[schema 值][容器 kind 字节（array 或 map）][数据区]`；`TypedRecords` 是 struct schema 上的 array 情形。类型描述符随批传输，每格不带类型 tag；可选字段用每行 presence 位图；嵌套 struct/list/map 递归处理。

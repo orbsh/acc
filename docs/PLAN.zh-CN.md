@@ -94,3 +94,4 @@
 
 - [x] Rust 直接 typed 编码：`AccTyped` 派生、`TypedCell` / `TypedDocument`、一字节乐观 `payload_len` 回填、文档级定宽/vint profile（ADR-0015）。
 - [x] `crates/acc-wasm` —— 通用 wasm 解码器（通用值、类型化记录批）、JS 加载器、Node 测试、入库的 wasm（ADR-0005）；acc-wasm 是独立 crate，用 `--target wasm32-unknown-unknown` 构建。
+- [x] JSON 文本 ↔ variant 字节直转（ADR-0017）：`encode_value_json` / `decode_value_json`（及 `_with_vocab`）按容器回填 variant 头；不建 `serde_json`/`acc::Value` 树、无 sizing pass；与树路径的一致性测试。

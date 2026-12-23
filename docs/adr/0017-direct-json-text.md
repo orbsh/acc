@@ -1,0 +1,26 @@
+# 0017 — Direct JSON text ↔ acc variant bytes
+
+> **Languages:** English (primary) · [中文](0017-direct-json-text.zh-CN.md)
+
+**Status:** Accepted (2026-12-23) — landed in `crates/acc/src/json_text.rs` (`encode_value_json`, `encode_value_json_with_vocab`, `decode_value_json`, `decode_value_json_with_vocab`) and `Writer::reserve_variant_head` / `finish_variant_head`; tests in the module. No wire change; `VERSION` stays 10.
+
+## Context
+
+The JSON boundary (`encode_value_bytes` / `decode_value_bytes`, `encode_value_bytes_with_vocab` / `decode_value_bytes_with_vocab`) takes a `serde_json::Value`: JSON text is parsed into a serde tree first, then the variant encoder runs a sizing pass over that tree because serde nodes carry no encoded length. For a cross-language edge that holds JSON text on one side and acc variant bytes on the other (a script's frame payload, an addon delta), those two intermediate trees are pure tax: text → serde tree → sizing scan → bytes, and bytes → tree → text on the way back.
+
+ADR-0015 decision 5 recorded the earlier ruling that JSON is not the primary path and no schema-aware JSON-text parser or serde bypass was planned; the "direct JSON paths" of that work still took `serde_json::Value` and only skipped `acc::Value`.
+
+## Decision
+
+Add direct text ↔ variant-byte entry points:
+
+- `encode_value_json(text: &str) -> Result<Vec<u8>, Error>` and `encode_value_json_with_vocab(text, &Vocabs, VocabId)` parse the JSON text in one recursive pass and write variant bytes straight into the `Writer`. Every container reserves one byte for its variant head, children write behind it, and `finish_variant_head` fills the payload length when the container closes — shifting the payload once to insert the escape vint when the payload is 15 bytes or longer (the same one-byte optimistic backfill as ADR-0015). No `serde_json::Value` tree, no `acc::Value` tree, no second sizing pass.
+- `decode_value_json(bytes: &[u8]) -> Result<String, Error>` and `decode_value_json_with_vocab(bytes, &Vocabs, VocabId)` walk the variant bytes and write JSON text directly: the same boundary rules as the tree path (integers outside JSON's safe range as decimal strings, non-finite floats refused, variant bytes as `acc:<base64>` strings, legacy `acc:` and ≥16-char decimal-int string handling, vocabulary key ids), no intermediate value tree.
+- Duplicate object keys in JSON text are refused by the direct encoder (the binary decoder and acc::Value encoder already refuse them); the serde tree path's last-wins behaviour is not reproduced.
+- The schema-aware/typed JSON boundary (`encode_with_spec` / `decode_with_spec`, `TypedRecords`) is unchanged; its direct text path remains future work. The ADR-0015 annotation is updated to note the variant text path exists.
+
+## Consequences
+
+- Wire bytes and decoded JSON text match the tree path on every input the tree path accepts (parity tests in `json_text::tests`, including the boundary-rule cases and vocabulary keys); only duplicate-key JSON differs by being refused.
+- Callers that already hold JSON text skip both intermediate trees and the sizing traversal; a payload's per-container length is known when the container closes rather than recomputed by its ancestors.
+- Decoding still formats floats through `serde_json::Number` for serde_json-identical float text; there is no serde tree and no serde impl call.

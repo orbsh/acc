@@ -98,3 +98,4 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 
 - [x] Direct Rust typed encoding: `AccTyped` derive, `TypedCell` / `TypedDocument`, optimistic one-byte `payload_len` backfill, and document-level fixed/vint profiles (ADR-0015).
 - [x] `crates/acc-wasm` — generic wasm decoder (generic values, typed record batches), JS loader, Node test, committed wasm (ADR-0005); acc-wasm is its own standalone crate built with `--target wasm32-unknown-unknown`.
+- [x] Direct JSON text ↔ variant bytes (ADR-0017): `encode_value_json` / `decode_value_json` (+ `_with_vocab`) with per-container variant-head backfill; no `serde_json`/`acc::Value` tree and no sizing pass; parity tests against the tree path.

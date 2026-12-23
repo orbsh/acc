@@ -46,6 +46,11 @@ use std::fmt;
 
 mod access;
 mod json_schema;
+pub use json_text::{
+    decode_value_json, decode_value_json_with_vocab, encode_value_json,
+    encode_value_json_with_vocab,
+};
+mod json_text;
 mod schema_vocab;
 mod typed;
 mod value;
@@ -220,6 +225,32 @@ impl Writer {
 
     pub fn put_f32_be(&mut self, v: f32) {
         self.buf.extend_from_slice(&v.to_be_bytes());
+    }
+
+    /// Reserve one byte for a variant head before its payload is written; pair with
+    /// [`Writer::finish_variant_head`] to fill the payload length (backfilling the escape vint when the
+    /// payload is 15 bytes or longer). The JSON-text encoder uses this to write straight from text
+    /// without an intermediate tree or a second sizing pass.
+    pub(crate) fn reserve_variant_head(&mut self, ty: u8) -> usize {
+        let pos = self.buf.len();
+        self.buf.push(ty);
+        pos
+    }
+
+    /// Fill a reserved variant head with the payload length now that the payload is written.
+    pub(crate) fn finish_variant_head(&mut self, pos: usize, ty: u8, payload_len: usize) {
+        if payload_len < 15 {
+            self.buf[pos] = ((payload_len as u8) << 4) | ty;
+            return;
+        }
+        let width = varint_len(payload_len as u64);
+        let old_len = self.buf.len();
+        self.buf.resize(old_len + width, 0);
+        self.buf.copy_within(pos + 1..old_len, pos + 1 + width);
+        self.buf[pos] = 0xf0 | ty;
+        let mut encoded = Writer::new();
+        encoded.put_usize(payload_len);
+        self.buf[pos + 1..pos + 1 + width].copy_from_slice(&encoded.buf);
     }
 
     /// Write a variant head byte, using the escape form when the payload is 15 bytes or more.
