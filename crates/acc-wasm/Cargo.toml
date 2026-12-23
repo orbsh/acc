@@ -1,6 +1,6 @@
 [package]
 name = "acc-wasm"
-version = "0.10.6"
+version = "0.10.7"
 edition = "2024"
 publish = false
 description = "The generic acc decoder compiled to wasm: the self-describing value layer and typed records, no vocabulary."
