@@ -109,6 +109,8 @@ No count. Fixed-width elements of `list<T>` are packed raw with no per-element f
 
 A struct-rooted document (a storage row, or a nested struct) is one byte string of ordered regions; no second slot or segment, no stored offsets, no tail directory:
 
+Why the layout is this and not per-field tags, reserved slots, a stored bitmap size, or stored region offsets: [layout-rationale.md](layout-rationale.md).
+
 ```text
 [fixed section]          required fixed-width fields, declaration order, raw bytes
 [flags byte]             present iff the schema has declared fields and is flexible

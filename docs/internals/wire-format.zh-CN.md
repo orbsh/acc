@@ -109,6 +109,8 @@ map<V>  格 = [payload_len vint][ [键][按 V 的值格] ... ]
 
 struct 根的文档（一个存储行，或嵌套 struct）是一串按固定顺序排列的区域；没有第二个 slot 或段，不存偏移，没有尾目录：
 
+布局为什么是这样、而不是逐字段 tag、保留槽位、存位图大小或存区偏移：[layout-rationale.zh-CN.md](layout-rationale.zh-CN.md)。
+
 ```text
 [定宽区]         必填定宽字段，声明序，原始字节
 [flags 字节]     schema 有声明字段且灵活时才出现
