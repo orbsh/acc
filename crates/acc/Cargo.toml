@@ -1,6 +1,6 @@
 [package]
 name = "acc"
-version = "0.10.9"
+version = "0.10.10"
 edition = "2024"
 description = "The schema-driven binary wire format: declared values, a generic value layer, and struct-array records."
 
