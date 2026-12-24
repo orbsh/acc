@@ -2,9 +2,7 @@
 //! JSON Schema remains an interchange subset, never the wire schema; unsupported keywords are
 //! refused instead of dropped.
 
-use serde_json::{Map, Value};
-
-use super::{Error, Field, MAX_DEPTH, Spec};
+use super::{Error, Field, MAX_DEPTH, Spec, Value};
 use crate::typed::check_fields;
 
 const ANNOTATIONS: &[&str] = &[
@@ -38,11 +36,12 @@ impl Spec {
 }
 
 fn object(entries: Vec<(&str, Value)>) -> Value {
-    let mut map = Map::new();
-    for (k, v) in entries {
-        map.insert(k.to_string(), v);
-    }
-    Value::Object(map)
+    Value::Map(
+        entries
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    )
 }
 
 fn schema_of(spec: &Spec, depth: usize) -> Result<Value, Error> {
@@ -52,77 +51,77 @@ fn schema_of(spec: &Spec, depth: usize) -> Result<Value, Error> {
         )));
     }
     Ok(match spec {
-        Spec::Null => object(vec![("type", Value::String("null".into()))]),
-        Spec::Bool => object(vec![("type", Value::String("boolean".into()))]),
+        Spec::Null => object(vec![("type", Value::Str("null".into()))]),
+        Spec::Bool => object(vec![("type", Value::Str("boolean".into()))]),
         Spec::U8 | Spec::U16 | Spec::U32 => object(vec![
-            ("type", Value::String("integer".into())),
+            ("type", Value::Str("integer".into())),
             (
                 "x-acc-kind",
-                Value::String(format!("{spec:?}").to_lowercase()),
+                Value::Str(format!("{spec:?}").to_lowercase()),
             ),
         ]),
         Spec::U64 => object(vec![
-            ("type", Value::String("integer".into())),
-            ("x-acc-kind", Value::String("uint".into())),
+            ("type", Value::Str("integer".into())),
+            ("x-acc-kind", Value::Str("uint".into())),
         ]),
         Spec::I8 | Spec::I16 | Spec::I32 => object(vec![
-            ("type", Value::String("integer".into())),
+            ("type", Value::Str("integer".into())),
             (
                 "x-acc-kind",
-                Value::String(format!("{spec:?}").to_lowercase()),
+                Value::Str(format!("{spec:?}").to_lowercase()),
             ),
         ]),
-        Spec::I64 => object(vec![("type", Value::String("integer".into()))]),
+        Spec::I64 => object(vec![("type", Value::Str("integer".into()))]),
         Spec::F32 => object(vec![
-            ("type", Value::String("number".into())),
-            ("x-acc-kind", Value::String("f32".into())),
+            ("type", Value::Str("number".into())),
+            ("x-acc-kind", Value::Str("f32".into())),
         ]),
-        Spec::F64 => object(vec![("type", Value::String("number".into()))]),
+        Spec::F64 => object(vec![("type", Value::Str("number".into()))]),
         Spec::FixedBytes(n) => object(vec![
-            ("type", Value::String("string".into())),
-            ("x-acc-kind", Value::String("bytes".into())),
-            ("x-acc-len", Value::Number((*n as u64).into())),
+            ("type", Value::Str("string".into())),
+            ("x-acc-kind", Value::Str("bytes".into())),
+            ("x-acc-len", Value::Uint(*n as u64)),
         ]),
         Spec::Bytes => object(vec![
-            ("type", Value::String("string".into())),
-            ("x-acc-kind", Value::String("bytes".into())),
+            ("type", Value::Str("string".into())),
+            ("x-acc-kind", Value::Str("bytes".into())),
         ]),
         Spec::Uuid4 => object(vec![
-            ("type", Value::String("string".into())),
-            ("x-acc-kind", Value::String("uuid4".into())),
+            ("type", Value::Str("string".into())),
+            ("x-acc-kind", Value::Str("uuid4".into())),
         ]),
         Spec::Uuid7 => object(vec![
-            ("type", Value::String("string".into())),
-            ("x-acc-kind", Value::String("uuid7".into())),
+            ("type", Value::Str("string".into())),
+            ("x-acc-kind", Value::Str("uuid7".into())),
         ]),
         Spec::Vocab(w) => object(vec![
-            ("type", Value::String("integer".into())),
-            ("x-acc-kind", Value::String("vocab".into())),
-            ("x-acc-len", Value::Number((*w as u64).into())),
+            ("type", Value::Str("integer".into())),
+            ("x-acc-kind", Value::Str("vocab".into())),
+            ("x-acc-len", Value::Uint(u64::from(*w))),
         ]),
         Spec::Quant(p) => object(vec![
-            ("type", Value::String("integer".into())),
-            ("x-acc-kind", Value::String("quant".into())),
-            ("x-acc-len", Value::Number((*p as u64).into())),
+            ("type", Value::Str("integer".into())),
+            ("x-acc-kind", Value::Str("quant".into())),
+            ("x-acc-len", Value::Uint(u64::from(*p))),
         ]),
         Spec::Offset(base) => object(vec![
-            ("type", Value::String("integer".into())),
-            ("x-acc-kind", Value::String("offset".into())),
-            ("x-acc-base", Value::Number((*base).into())),
+            ("type", Value::Str("integer".into())),
+            ("x-acc-kind", Value::Str("offset".into())),
+            ("x-acc-base", Value::Int(*base)),
         ]),
         Spec::Vint(w) => object(vec![
-            ("type", Value::String("integer".into())),
-            ("x-acc-kind", Value::String("vint".into())),
-            ("x-acc-len", Value::Number((*w as u64).into())),
+            ("type", Value::Str("integer".into())),
+            ("x-acc-kind", Value::Str("vint".into())),
+            ("x-acc-len", Value::Uint(u64::from(*w))),
         ]),
-        Spec::Str => object(vec![("type", Value::String("string".into()))]),
+        Spec::Str => object(vec![("type", Value::Str("string".into()))]),
         Spec::Variant => Value::Bool(true),
         Spec::List(inner) => object(vec![
-            ("type", Value::String("array".into())),
+            ("type", Value::Str("array".into())),
             ("items", schema_of(inner, depth + 1)?),
         ]),
         Spec::Map(inner) => object(vec![
-            ("type", Value::String("object".into())),
+            ("type", Value::Str("object".into())),
             ("additionalProperties", schema_of(inner, depth + 1)?),
         ]),
         Spec::Struct { fields, open } => {
@@ -133,22 +132,22 @@ fn schema_of(spec: &Spec, depth: usize) -> Result<Value, Error> {
                 ));
             }
             check_fields(fields)?;
-            let mut props = Map::new();
+            let mut props = Vec::with_capacity(fields.len());
             let mut order = Vec::with_capacity(fields.len());
             let mut required = Vec::new();
             for f in fields {
-                props.insert(f.name.clone(), schema_of(&f.ty, depth + 1)?);
-                order.push(Value::String(f.name.clone()));
+                props.push((f.name.clone(), schema_of(&f.ty, depth + 1)?));
+                order.push(Value::Str(f.name.clone()));
                 if !f.optional {
-                    required.push(Value::String(f.name.clone()));
+                    required.push(Value::Str(f.name.clone()));
                 }
             }
             object(vec![
-                ("type", Value::String("object".into())),
-                ("properties", Value::Object(props)),
-                ("required", Value::Array(required)),
+                ("type", Value::Str("object".into())),
+                ("properties", Value::Map(props)),
+                ("required", Value::List(required)),
                 ("additionalProperties", Value::Bool(false)),
-                ("x-acc-order", Value::Array(order)),
+                ("x-acc-order", Value::List(order)),
             ])
         }
     })
@@ -165,7 +164,7 @@ fn spec_from_schema(schema: &Value, depth: usize) -> Result<Spec, Error> {
         Value::Bool(false) => Err(Error::Value(
             "json schema: the false schema (accepts nothing) has no acc type".into(),
         )),
-        Value::Object(map) => spec_from_object(map, depth),
+        Value::Map(_) => spec_from_object(schema, depth),
         _ => Err(Error::Value(
             "json schema: a schema is an object or a boolean".into(),
         )),
@@ -186,9 +185,9 @@ fn is_structural(key: &str) -> bool {
     )
 }
 
-fn check_keys(map: &Map<String, Value>, structural: &[&str]) -> Result<(), Error> {
-    for k in map.keys() {
-        if is_structural(k) && !structural.contains(&k.as_str()) {
+fn check_keys(map: &Value, structural: &[&str]) -> Result<(), Error> {
+    for (k, _) in map.as_map().unwrap_or(&[]) {
+        if is_structural(k) && !structural.iter().any(|s| s == k) {
             return Err(Error::Value(format!(
                 "json schema: keyword {k:?} is not valid for this type"
             )));
@@ -197,8 +196,8 @@ fn check_keys(map: &Map<String, Value>, structural: &[&str]) -> Result<(), Error
     Ok(())
 }
 
-fn check_allowed_keys(map: &Map<String, Value>) -> Result<(), Error> {
-    for k in map.keys() {
+fn check_allowed_keys(map: &Value) -> Result<(), Error> {
+    for (k, _) in map.as_map().unwrap_or(&[]) {
         if ANNOTATIONS.contains(&k.as_str()) {
             continue;
         }
@@ -220,7 +219,7 @@ fn check_allowed_keys(map: &Map<String, Value>) -> Result<(), Error> {
     Ok(())
 }
 
-fn unsigned_param(map: &Map<String, Value>, key: &str) -> Result<Option<u8>, Error> {
+fn unsigned_param(map: &Value, key: &str) -> Result<Option<u8>, Error> {
     match map.get(key) {
         None => Ok(None),
         Some(v) => {
@@ -234,22 +233,27 @@ fn unsigned_param(map: &Map<String, Value>, key: &str) -> Result<Option<u8>, Err
     }
 }
 
-fn spec_from_object(map: &Map<String, Value>, depth: usize) -> Result<Spec, Error> {
+fn spec_from_object(map: &Value, depth: usize) -> Result<Spec, Error> {
     check_allowed_keys(map)?;
     let Some(ty) = map.get("type") else {
-        if map.keys().all(|k| ANNOTATIONS.contains(&k.as_str())) {
+        let only_annotations = map
+            .as_map()
+            .unwrap_or(&[])
+            .iter()
+            .all(|(k, _)| ANNOTATIONS.contains(&k.as_str()));
+        if only_annotations {
             return Ok(Spec::Variant);
         }
         return Err(Error::Value(
             "json schema: an object schema needs a \"type\"".into(),
         ));
     };
-    let Value::String(ty) = ty else {
+    let Some(ty) = ty.as_str() else {
         return Err(Error::Value(
             "json schema: \"type\" must be a string (union types are unsupported)".into(),
         ));
     };
-    match ty.as_str() {
+    match ty {
         "null" => {
             check_keys(map, &[])?;
             Ok(Spec::Null)
@@ -300,7 +304,7 @@ fn spec_from_object(map: &Map<String, Value>, depth: usize) -> Result<Spec, Erro
             check_keys(map, &["x-acc-kind", "x-acc-len"])?;
             match map.get("x-acc-kind").and_then(Value::as_str) {
                 None | Some("str") => {
-                    if map.contains_key("x-acc-len") {
+                    if map.get("x-acc-len").is_some() {
                         return Err(Error::Value(
                             "json schema: x-acc-len is only valid with bytes".into(),
                         ));
@@ -336,7 +340,7 @@ fn spec_from_object(map: &Map<String, Value>, depth: usize) -> Result<Spec, Erro
             let items = map.get("items").ok_or_else(|| {
                 Error::Value("json schema: an array schema needs \"items\"".into())
             })?;
-            if items.is_array() {
+            if items.as_list().is_some() {
                 return Err(Error::Value(
                     "json schema: tuple items (prefixItems) are unsupported".into(),
                 ));
@@ -348,8 +352,8 @@ fn spec_from_object(map: &Map<String, Value>, depth: usize) -> Result<Spec, Erro
     }
 }
 
-fn spec_from_object_schema(map: &Map<String, Value>, depth: usize) -> Result<Spec, Error> {
-    if map.contains_key("properties") {
+fn spec_from_object_schema(map: &Value, depth: usize) -> Result<Spec, Error> {
+    if map.get("properties").is_some() {
         check_keys(
             map,
             &[
@@ -369,18 +373,18 @@ fn spec_from_object_schema(map: &Map<String, Value>, depth: usize) -> Result<Spe
         }
         let props = map
             .get("properties")
-            .and_then(Value::as_object)
+            .and_then(Value::as_map)
             .ok_or_else(|| Error::Value("json schema: \"properties\" must be an object".into()))?;
         let mut required = Vec::new();
         if let Some(req) = map.get("required") {
             let arr = req
-                .as_array()
+                .as_list()
                 .ok_or_else(|| Error::Value("json schema: \"required\" must be an array".into()))?;
             for item in arr {
                 let name = item.as_str().ok_or_else(|| {
                     Error::Value("json schema: \"required\" entries must be strings".into())
                 })?;
-                if !props.contains_key(name) {
+                if !props.iter().any(|(k, _)| k == name) {
                     return Err(Error::Value(format!(
                         "json schema: required field {name:?} is not in properties"
                     )));
@@ -395,7 +399,7 @@ fn spec_from_object_schema(map: &Map<String, Value>, depth: usize) -> Result<Spe
         }
         let order: Vec<String> = match map.get("x-acc-order") {
             Some(v) => {
-                let arr = v.as_array().ok_or_else(|| {
+                let arr = v.as_list().ok_or_else(|| {
                     Error::Value("json schema: \"x-acc-order\" must be an array".into())
                 })?;
                 let mut names = Vec::with_capacity(arr.len());
@@ -408,7 +412,7 @@ fn spec_from_object_schema(map: &Map<String, Value>, depth: usize) -> Result<Spe
                             "json schema: duplicate x-acc-order entry {name:?}"
                         )));
                     }
-                    if !props.contains_key(name) {
+                    if !props.iter().any(|(k, _)| k == name) {
                         return Err(Error::Value(format!(
                             "json schema: x-acc-order names unknown field {name:?}"
                         )));
@@ -422,12 +426,13 @@ fn spec_from_object_schema(map: &Map<String, Value>, depth: usize) -> Result<Spe
                 }
                 names
             }
-            None => props.keys().cloned().collect(),
+            None => props.iter().map(|(k, _)| k.clone()).collect(),
         };
         let mut fields = Vec::with_capacity(order.len());
         for name in order {
-            let prop = props
-                .get(&name)
+            let prop = map
+                .get("properties")
+                .and_then(|p| p.get(&name))
                 .ok_or_else(|| Error::Value(format!("json schema: unknown field {name:?}")))?;
             let ty = spec_from_schema(prop, depth + 1)?;
             fields.push(Field {

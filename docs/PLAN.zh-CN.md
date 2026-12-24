@@ -12,7 +12,7 @@
 ## Phase 1 —— 带 schema 的类型化记录（ADR-0002）
 
 - [x] `Spec` 描述符树：`null`/`bool`/`int`/`uint`/`float`/`str`/`dynamic`、`list`、`map`、带命名可选字段的 `struct`；作为带 tag 的紧凑 schema 值编码（ADR-0006），JSON 描述符形态保留为转换/显示；深度上限 64；重复字段名拒收。
-- [x] `TypedRecords { schema, rows }`：线布局 `[schema][行数][行]*`；顶层 schema 必须是 struct；无 tag 的格；每个 struct 覆盖可选字段的 presence 位图；行和嵌套 struct 都是 JSON 对象，解码时缺席的可选键省略。
+- [x] `TypedRecords { schema, rows }`：线布局 `[schema][行数][行]*`；顶层 schema 必须是 struct；无 tag 的格；每个 struct 覆盖可选字段的 presence 位图；行和嵌套 struct 都是 `acc::Value` map，解码时缺席的可选键省略。
 - [x] 编码期报错：缺必填字段、未知字段、格类型不对、schema 非法；解码期报错：输入截断、schema 非法。
 - [x] 测试：每种类型的往返、嵌套 struct、struct 的 list/map、可选位图两态、错误用例，以及与 `Records` 在重复行场景下的大小比较（省掉逐格 tag）。
 - [x] 文档同步：README 层次（typed records 已列出）、ADR-0002 状态。
@@ -54,8 +54,8 @@
 ## Phase 7 — 透明 Bytes、保序 Map、带外 schema 行（ADR-0008）
 
 - [x] `Spec::Bytes(Option<usize>)` kind 11 加宽度码；定宽编码时校验，变长带长度前缀；JSON 格为 base64；通用 tag 8 解码成 `acc:bytes:<base64>`；描述符/JSON Schema 形态。
-- [x] `serde_json` 打开 `preserve_order`；map 编解码保持插入顺序。
-- [x] `encode_with_spec` / `decode_with_spec`（schema 带外提供，可选 map 键词表作用域），从 crate 根导出。
+- [x] map 编解码保持插入顺序（`acc::Value::Map` 的保序对列表；`serde_json` 的 `preserve_order` 只在边界树是 serde 树时需要，ADR-0018）。
+- [x] `encode_value_with_spec` / `decode_value_with_spec`（schema 带外提供，可选 map 键词表作用域），从 crate 根导出；早先的 JSON 树版本 `encode_with_spec` / `decode_with_spec` 已由 ADR-0018 移除。
 - [x] 下游切换（fluxen/reflux golden 与版本字节）。
 
 ## Phase 8 —— 唯一一种前缀单调无符号 varint（ADR-0011）
@@ -96,3 +96,4 @@
 - [x] `crates/acc-wasm` —— 通用 wasm 解码器（通用值、类型化记录批）、JS 加载器、Node 测试、入库的 wasm（ADR-0005）；acc-wasm 是独立 crate，用 `--target wasm32-unknown-unknown` 构建。
 - [x] Open typed 文档：`#[acc(open)]` 声明 schema 为 open（`Spec::Struct { open: true }`），derive 生成 `TypedOpenDocument`，Rust 形状是 `(T, Value)`（variant map/Null extras；空 map 或 Null 不写 root segment；closed 仍是 `T` 并拒绝未知字段）；open 位是 schema 状态，不按值推断；完全动态的数据用 `Spec::Variant` / `acc::Value`。
 - [x] JSON 文本 ↔ acc 字节直转（ADR-0017）：`encode_value_json` / `decode_value_json`（及 `_with_vocab`）按容器回填 variant 头；不建 `serde_json`/`acc::Value` 树、无 sizing pass；与树路径的一致性测试。
+- [x] `acc::Value` 是唯一的值树；`serde_json` 移出依赖图（仅 dev-dependency），浮点文本用 `ryu`，可选的 `serde` feature 为 `acc::Value` 实现 `Serialize`/`Deserialize`，新增 `value_to_json_text`；`TypedRecords` 的行是 `acc::Value` map；删除 `encode_with_spec`/`decode_with_spec` 与 JSON 文档 cell 编解码器（ADR-0018）。线上格式不变，`VERSION` 仍为 10；`acc-wasm` 已重建且 Node 测试通过。

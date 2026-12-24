@@ -5,12 +5,19 @@ edition = "2024"
 description = "The schema-driven binary wire format: declared values, a generic value layer, and struct-array records."
 
 [dependencies]
-serde_json.workspace = true
+ryu = "1"
+serde = { version = "1.0.228", optional = true }
 thiserror.workspace = true
+
+[features]
+# `serde` implements Serialize/Deserialize for `acc::Value` under the format's JSON-boundary
+# conventions (the optional interop for serde-based hosts; the library itself never needs it).
+serde = ["dep:serde"]
 
 [dev-dependencies]
 acc_derive = { path = "../acc_derive" }
 serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

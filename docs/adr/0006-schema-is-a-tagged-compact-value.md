@@ -10,8 +10,8 @@ ADR-0002 made the schema an acc value by encoding `Spec` through the generic val
 `{"struct":[{"name":…,"type":"str"}…]}` with generic tags and field-name strings such as
 `name`/`type`. That proved self-description, but it reuses a JSON-shaped layer for a closed
 ten-kind grammar and pays for it: the two-column schema `{slot: str, price: uint}` is 58 bytes
-(generic map tags, key strings, arrays, field maps); decoding allocates a `serde_json::Value` tree
-first, then validates and converts it to `Spec`. The generic layer also has no way to say "this is
+(generic map tags, key strings, arrays, field maps); decoding allocated a value tree first, then
+validated and converted it to `Spec`. The generic layer also has no way to say "this is
 a schema": a schema value looks like any map.
 
 ## Decision

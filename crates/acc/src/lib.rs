@@ -40,7 +40,6 @@
     )
 )]
 
-use serde_json::{Map, Number, Value as JsonValue};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -52,6 +51,8 @@ pub use json_text::{
 };
 mod json_text;
 mod schema_vocab;
+#[cfg(feature = "serde")]
+mod serde_value;
 mod typed;
 mod value;
 mod vocab;
@@ -62,9 +63,9 @@ pub use schema_vocab::{SchemaVocab, SchemaVocabs};
 pub use typed::{
     Field, IntEncoding, Options, Spec, TypedCell, TypedDocument, TypedOpenDocument, TypedRecords,
     decode_typed_bytes, decode_typed_bytes_with, decode_typed_document_cell,
-    decode_typed_document_cell_with, decode_value_with_spec, decode_with_spec, encode_typed_bytes,
+    decode_typed_document_cell_with, decode_value_with_spec, encode_typed_bytes,
     encode_typed_bytes_with, encode_typed_document_cell, encode_typed_document_cell_with,
-    encode_value_with_spec, encode_with_spec,
+    encode_value_with_spec,
 };
 pub use value::Value;
 pub use vocab::{Vocab, VocabId, Vocabs};
@@ -650,7 +651,7 @@ impl<T: Decode> Decode for Box<T> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The generic value layer (serde_json::JsonValue)
+// The generic value layer (crate::Value)
 // ---------------------------------------------------------------------------------------------
 
 /// The schema value marker (ADR-0006): a schema as data (`Spec`). The variant type nibble 0 is
@@ -1072,42 +1073,50 @@ pub(crate) fn skip_variant(r: &mut Reader<'_>) -> Result<(), Error> {
 
 pub(crate) const JSON_SAFE_INT_MAX: i128 = 9_007_199_254_740_991;
 
-/// Render a signed integer as a JSON number when it fits JSON's exact integer range
-/// (±(2^53 - 1), the safe integer range of an f64), otherwise as a decimal text literal.
-pub(crate) fn json_i64(n: i64) -> JsonValue {
+/// A signed integer as a JSON-boundary value: a number when it fits JSON's exact integer range
+/// (±(2^53 - 1), the safe integer range of an f64), otherwise a decimal text literal.
+pub(crate) fn json_i64(n: i64) -> Value {
     let v = n as i128;
     if (-JSON_SAFE_INT_MAX..=JSON_SAFE_INT_MAX).contains(&v) {
-        JsonValue::Number(Number::from(n))
+        Value::Int(n)
     } else {
-        JsonValue::String(n.to_string())
+        Value::Str(n.to_string())
     }
 }
 
 /// Unsigned counterpart of [`json_i64`].
-pub(crate) fn json_u64(n: u64) -> JsonValue {
+pub(crate) fn json_u64(n: u64) -> Value {
     if n as u128 <= JSON_SAFE_INT_MAX as u128 {
-        JsonValue::Number(Number::from(n))
+        Value::Uint(n)
     } else {
-        JsonValue::String(n.to_string())
+        Value::Str(n.to_string())
     }
 }
 
 /// u128 counterpart for the 16-byte `vocab<16>` id (still a number wrapper).
-pub(crate) fn json_u128(n: u128) -> JsonValue {
+pub(crate) fn json_u128(n: u128) -> Value {
     if n <= JSON_SAFE_INT_MAX as u128 {
-        JsonValue::Number(Number::from(n as u64))
+        Value::Uint(n as u64)
     } else {
-        JsonValue::String(n.to_string())
+        Value::Str(n.to_string())
     }
 }
 
-/// Parse a JSON number or a decimal text literal into a signed integer.
-pub(crate) fn parse_json_i64(v: &JsonValue) -> Result<i64, Error> {
+fn number_text(v: &Value) -> Option<String> {
     match v {
-        JsonValue::Number(n) => n
-            .as_i64()
-            .ok_or_else(|| Error::Value(format!("expected a signed integer, got {n}"))),
-        JsonValue::String(s) => s
+        Value::Int(i) => Some(i.to_string()),
+        Value::Uint(u) => Some(u.to_string()),
+        Value::Float(f) => Some(crate::json_text::format_f64(*f).to_owned()),
+        _ => None,
+    }
+}
+/// Parse a JSON number or a decimal text literal into a signed integer.
+pub(crate) fn parse_json_i64(v: &Value) -> Result<i64, Error> {
+    match v {
+        Value::Int(i) => Ok(*i),
+        Value::Uint(u) => i64::try_from(*u)
+            .map_err(|_| Error::Value(format!("expected a signed integer, got {u}"))),
+        Value::Str(s) => s
             .parse::<i64>()
             .map_err(|_| Error::Value(format!("expected a signed integer, got {s:?}"))),
         _ => Err(Error::Value("expected a signed integer".into())),
@@ -1115,12 +1124,12 @@ pub(crate) fn parse_json_i64(v: &JsonValue) -> Result<i64, Error> {
 }
 
 /// Parse a JSON number or a decimal text literal into an unsigned integer.
-pub(crate) fn parse_json_u64(v: &JsonValue) -> Result<u64, Error> {
+pub(crate) fn parse_json_u64(v: &Value) -> Result<u64, Error> {
     match v {
-        JsonValue::Number(n) => n
-            .as_u64()
-            .ok_or_else(|| Error::Value(format!("expected an unsigned integer, got {n}"))),
-        JsonValue::String(s) => s
+        Value::Uint(u) => Ok(*u),
+        Value::Int(i) => u64::try_from(*i)
+            .map_err(|_| Error::Value(format!("expected an unsigned integer, got {i}"))),
+        Value::Str(s) => s
             .parse::<u64>()
             .map_err(|_| Error::Value(format!("expected an unsigned integer, got {s:?}"))),
         _ => Err(Error::Value("expected an unsigned integer".into())),
@@ -1128,13 +1137,12 @@ pub(crate) fn parse_json_u64(v: &JsonValue) -> Result<u64, Error> {
 }
 
 /// Parse a JSON number or a decimal text literal into a u128 (wide vocab ids).
-pub(crate) fn parse_json_u128(v: &JsonValue) -> Result<u128, Error> {
+pub(crate) fn parse_json_u128(v: &Value) -> Result<u128, Error> {
     match v {
-        JsonValue::Number(n) => n
-            .as_u64()
-            .map(|u| u as u128)
-            .ok_or_else(|| Error::Value(format!("expected an unsigned integer, got {n}"))),
-        JsonValue::String(s) => s
+        Value::Uint(u) => Ok(*u as u128),
+        Value::Int(i) => u128::try_from(*i)
+            .map_err(|_| Error::Value(format!("expected an unsigned integer, got {i}"))),
+        Value::Str(s) => s
             .parse::<u128>()
             .map_err(|_| Error::Value(format!("expected an unsigned integer, got {s:?}"))),
         _ => Err(Error::Value("expected an unsigned integer".into())),
@@ -1142,41 +1150,40 @@ pub(crate) fn parse_json_u128(v: &JsonValue) -> Result<u128, Error> {
 }
 
 /// Parse a JSON number or a decimal text literal into a finite f64.
-pub(crate) fn parse_json_f64(v: &JsonValue) -> Result<f64, Error> {
+pub(crate) fn parse_json_f64(v: &Value) -> Result<f64, Error> {
     let f = match v {
-        JsonValue::Number(n) => n
-            .as_f64()
-            .ok_or_else(|| Error::Value(format!("expected a number, got {n}")))?,
-        JsonValue::String(s) => s
-            .parse::<f64>()
-            .map_err(|_| Error::Value(format!("expected a number, got {s:?}")))?,
+        Value::Float(f) => Some(*f),
+        Value::Int(i) => Some(*i as f64),
+        Value::Uint(u) => Some(*u as f64),
+        Value::Str(s) => Some(
+            s.parse::<f64>()
+                .map_err(|_| Error::Value(format!("expected a number, got {s:?}")))?,
+        ),
         _ => return Err(Error::Value("expected a number".into())),
     };
+    let f = f.ok_or_else(|| Error::Value("expected a number".into()))?;
     if !f.is_finite() {
         return Err(Error::Value("non-finite float".into()));
     }
     Ok(f)
 }
 
-pub(crate) fn json_to_variant_value(v: &JsonValue) -> Result<Value, Error> {
+/// Convert a JSON-boundary value tree (the text conventions: `acc:` bytes, large integers as
+/// decimal text literals) into the native value tree.
+pub(crate) fn json_to_variant_value(v: &Value) -> Result<Value, Error> {
     Ok(match v {
-        JsonValue::Null => Value::Null,
-        JsonValue::Bool(b) => Value::Bool(*b),
-        JsonValue::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                Value::Int(i)
-            } else if let Some(u) = n.as_u64() {
-                Value::Uint(u)
-            } else if let Some(f) = n.as_f64() {
-                if !f.is_finite() {
-                    return Err(Error::Value("variant: non-finite float".into()));
-                }
-                Value::Float(f)
-            } else {
-                return Err(Error::Value(format!("unrepresentable number {n}")));
+        Value::Null => Value::Null,
+        Value::Bool(b) => Value::Bool(*b),
+        Value::Int(i) => Value::Int(*i),
+        Value::Uint(u) => Value::Uint(*u),
+        Value::Float(f) => {
+            if !f.is_finite() {
+                return Err(Error::Value("variant: non-finite float".into()));
             }
+            Value::Float(*f)
         }
-        JsonValue::String(s) => {
+        Value::Bytes(bytes) => Value::Bytes(bytes.clone()),
+        Value::Str(s) => {
             if let Some(encoded) = s.strip_prefix("acc:") {
                 let encoded = encoded.strip_prefix("bytes:").unwrap_or(encoded);
                 match base64_decode(encoded) {
@@ -1194,58 +1201,66 @@ pub(crate) fn json_to_variant_value(v: &JsonValue) -> Result<Value, Error> {
                 Value::Str(s.clone())
             }
         }
-        JsonValue::Array(items) => {
+        Value::List(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
                 out.push(json_to_variant_value(item)?);
             }
             Value::List(out)
         }
-        JsonValue::Object(map) => {
-            let mut pairs = Vec::with_capacity(map.len());
-            for (k, val) in map {
-                pairs.push((k.clone(), json_to_variant_value(val)?));
-            }
-            Value::Map(pairs)
-        }
-    })
-}
-
-pub(crate) fn variant_value_to_json(v: &Value) -> Result<JsonValue, Error> {
-    Ok(match v {
-        Value::Null => JsonValue::Null,
-        Value::Bool(b) => JsonValue::Bool(*b),
-        Value::Int(i) => json_i64(*i),
-        Value::Uint(u) => json_u64(*u),
-        Value::Float(f) => Number::from_f64(*f)
-            .map(JsonValue::Number)
-            .ok_or_else(|| Error::Value("variant: non-finite float".into()))?,
-        Value::Str(s) => JsonValue::String(s.clone()),
-        Value::Bytes(bytes) => JsonValue::String(format!("acc:{}", base64_encode(bytes))),
-        Value::List(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                out.push(variant_value_to_json(item)?);
-            }
-            JsonValue::Array(out)
-        }
         Value::Map(pairs) => {
-            let mut map = Map::new();
+            let mut out = Vec::with_capacity(pairs.len());
             let mut seen = std::collections::BTreeSet::new();
             for (k, val) in pairs {
                 if !seen.insert(k.as_str()) {
                     return Err(Error::Value(format!("variant: duplicate map key {k:?}")));
                 }
-                map.insert(k.clone(), variant_value_to_json(val)?);
+                out.push((k.clone(), json_to_variant_value(val)?));
             }
-            JsonValue::Object(map)
+            Value::Map(out)
+        }
+    })
+}
+
+/// The inverse of [`json_to_variant_value`]: a native value rendered as a JSON-boundary tree.
+pub(crate) fn variant_value_to_json(v: &Value) -> Result<Value, Error> {
+    Ok(match v {
+        Value::Null => Value::Null,
+        Value::Bool(b) => Value::Bool(*b),
+        Value::Int(i) => json_i64(*i),
+        Value::Uint(u) => json_u64(*u),
+        Value::Float(f) => {
+            if !f.is_finite() {
+                return Err(Error::Value("variant: non-finite float".into()));
+            }
+            Value::Float(*f)
+        }
+        Value::Str(s) => Value::Str(s.clone()),
+        Value::Bytes(bytes) => Value::Str(format!("acc:{}", base64_encode(bytes))),
+        Value::List(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(variant_value_to_json(item)?);
+            }
+            Value::List(out)
+        }
+        Value::Map(pairs) => {
+            let mut out = Vec::with_capacity(pairs.len());
+            let mut seen = std::collections::BTreeSet::new();
+            for (k, val) in pairs {
+                if !seen.insert(k.as_str()) {
+                    return Err(Error::Value(format!("variant: duplicate map key {k:?}")));
+                }
+                out.push((k.clone(), variant_value_to_json(val)?));
+            }
+            Value::Map(out)
         }
     })
 }
 
 /// A variant JSON string holding a decimal integer outside JSON's safe range is the text-literal
 /// form of a large acc integer; small all-digit strings stay ordinary strings.
-fn parse_large_int_text(s: &str) -> Option<Value> {
+pub(crate) fn parse_large_int_text(s: &str) -> Option<Value> {
     if s.is_empty() {
         return None;
     }
@@ -1260,379 +1275,45 @@ fn parse_large_int_text(s: &str) -> Option<Value> {
     if negative {
         let i = s.parse::<i64>().ok()?;
         ((i as i128).unsigned_abs() > JSON_SAFE_INT_MAX as u128).then_some(Value::Int(i))
+    } else if let Ok(i) = s.parse::<i64>() {
+        // Positive integers that fit `i64` are `Int`, the same reading rule as a bare JSON number.
+        ((i as i128) > JSON_SAFE_INT_MAX).then_some(Value::Int(i))
     } else {
         let u = s.parse::<u64>().ok()?;
         (u as u128 > JSON_SAFE_INT_MAX as u128).then_some(Value::Uint(u))
     }
 }
 
-enum JsonNum {
-    Int(i64),
-    Uint(u64),
-    Float(f64),
+/// Encode a native value through the variant layer with map keys resolved read-only against
+/// `vocab`: names with an id write that id, everything else writes the inline-string key form.
+fn encode_value(value: &Value, w: &mut Writer, vocab: Option<&Vocab>) -> Result<(), Error> {
+    encode_variant(value, w, 1, vocab)
 }
 
-fn json_num_parts(n: &Number) -> Result<JsonNum, Error> {
-    if let Some(i) = n.as_i64() {
-        Ok(JsonNum::Int(i))
-    } else if let Some(u) = n.as_u64() {
-        Ok(JsonNum::Uint(u))
-    } else if let Some(f) = n.as_f64() {
-        if !f.is_finite() {
-            return Err(Error::Value("variant: non-finite float".into()));
-        }
-        Ok(JsonNum::Float(f))
-    } else {
-        Err(Error::Value(format!("unrepresentable number {n}")))
-    }
+/// Decode a native value from the variant layer under one vocabulary scope.
+fn decode_value(r: &mut Reader<'_>, vocab: Option<&Vocab>) -> Result<Value, Error> {
+    decode_variant(r, 1, vocab)
 }
 
-fn json_string_variant_len(s: &str) -> Result<usize, Error> {
-    if let Some(encoded) = s.strip_prefix("acc:") {
-        let payload = encoded.strip_prefix("bytes:").unwrap_or(encoded);
-        return match base64_decode(payload) {
-            Ok(bytes) => Ok(bytes.len()),
-            Err(_) if s.starts_with("acc:bytes:") => {
-                Err(Error::Value("acc: invalid base64 bytes payload".into()))
-            }
-            Err(_) => Ok(s.len()),
-        };
-    }
-    if s.len() >= 16
-        && let Some(num) = parse_large_int_text(s)
-    {
-        return Ok(match num {
-            Value::Int(i) => varint_len(zigzag(i)),
-            Value::Uint(u) => varint_len(u),
-            _ => s.len(),
-        });
-    }
-    Ok(s.len())
-}
-
-fn variant_json_payload_len(
-    v: &JsonValue,
-    depth: usize,
-    vocab: Option<&Vocab>,
-) -> Result<usize, Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "variant: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    Ok(match v {
-        JsonValue::Null => 0,
-        JsonValue::Bool(_) => 1,
-        JsonValue::Number(n) => match json_num_parts(n)? {
-            JsonNum::Int(i) => varint_len(zigzag(i)),
-            JsonNum::Uint(u) => varint_len(u),
-            JsonNum::Float(_) => 8,
-        },
-        JsonValue::String(s) => json_string_variant_len(s)?,
-        JsonValue::Array(items) => {
-            let mut len = 0usize;
-            for item in items {
-                len += variant_json_total_len(item, depth + 1, vocab)?;
-            }
-            len
-        }
-        JsonValue::Object(map) => {
-            let mut len = 0usize;
-            for (k, val) in map {
-                len += map_key_len(k, vocab);
-                len += variant_json_total_len(val, depth + 1, vocab)?;
-            }
-            len
-        }
-    })
-}
-
-pub(crate) fn variant_json_total_len(
-    v: &JsonValue,
-    depth: usize,
-    vocab: Option<&Vocab>,
-) -> Result<usize, Error> {
-    let payload = variant_json_payload_len(v, depth, vocab)?;
-    Ok(variant_head_len(payload) + payload)
-}
-
-pub(crate) fn encode_variant_json(
-    v: &JsonValue,
-    w: &mut Writer,
-    depth: usize,
-    vocab: Option<&Vocab>,
-) -> Result<(), Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "variant: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    match v {
-        JsonValue::Null => {
-            w.put_variant_head(V_NULL, 0);
-            Ok(())
-        }
-        JsonValue::Bool(b) => {
-            w.put_variant_head(V_BOOL, 1);
-            w.put_u8(u8::from(*b));
-            Ok(())
-        }
-        JsonValue::Number(n) => match json_num_parts(n)? {
-            JsonNum::Int(i) => {
-                let z = zigzag(i);
-                w.put_variant_head(V_INT, varint_len(z));
-                w.put_varint(z);
-                Ok(())
-            }
-            JsonNum::Uint(u) => {
-                w.put_variant_head(V_UINT, varint_len(u));
-                w.put_varint(u);
-                Ok(())
-            }
-            JsonNum::Float(f) => {
-                w.put_variant_head(V_F64, 8);
-                w.put_f64_be(f);
-                Ok(())
-            }
-        },
-        JsonValue::String(s) => {
-            if let Some(encoded) = s.strip_prefix("acc:") {
-                let payload = encoded.strip_prefix("bytes:").unwrap_or(encoded);
-                match base64_decode(payload) {
-                    Ok(bytes) => {
-                        w.put_variant_head(V_BYTES, bytes.len());
-                        w.put_raw(&bytes);
-                        return Ok(());
-                    }
-                    Err(_) if s.starts_with("acc:bytes:") => {
-                        return Err(Error::Value("acc: invalid base64 bytes payload".into()));
-                    }
-                    Err(_) => {}
-                }
-            } else if s.len() >= 16
-                && let Some(num) = parse_large_int_text(s)
-            {
-                return match num {
-                    Value::Int(i) => {
-                        let z = zigzag(i);
-                        w.put_variant_head(V_INT, varint_len(z));
-                        w.put_varint(z);
-                        Ok(())
-                    }
-                    Value::Uint(u) => {
-                        w.put_variant_head(V_UINT, varint_len(u));
-                        w.put_varint(u);
-                        Ok(())
-                    }
-                    _ => {
-                        w.put_variant_head(V_STR, s.len());
-                        w.put_raw(s.as_bytes());
-                        Ok(())
-                    }
-                };
-            }
-            w.put_variant_head(V_STR, s.len());
-            w.put_raw(s.as_bytes());
-            Ok(())
-        }
-        JsonValue::Array(items) => {
-            let mut len = 0usize;
-            for item in items {
-                len += variant_json_total_len(item, depth + 1, vocab)?;
-            }
-            w.put_variant_head(V_ARRAY, len);
-            for item in items {
-                encode_variant_json(item, w, depth + 1, vocab)?;
-            }
-            Ok(())
-        }
-        JsonValue::Object(map) => {
-            let mut len = 0usize;
-            for (k, val) in map {
-                len += map_key_len(k, vocab);
-                len += variant_json_total_len(val, depth + 1, vocab)?;
-            }
-            w.put_variant_head(V_MAP, len);
-            for (k, val) in map {
-                encode_map_key(k, w, vocab);
-                encode_variant_json(val, w, depth + 1, vocab)?;
-            }
-            Ok(())
-        }
-    }
-}
-
-pub(crate) fn decode_variant_json(
-    r: &mut Reader<'_>,
-    depth: usize,
-    vocab: Option<&Vocab>,
-) -> Result<JsonValue, Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "variant: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    let head = r.get_u8()?;
-    let ty = head & 0x0f;
-    let hi = head >> 4;
-    let len = if hi == 15 {
-        r.get_usize()?
-    } else {
-        hi as usize
-    };
-    let payload = r.get_slice(len)?;
-    let value = match ty {
-        V_UINT => {
-            let mut pr = Reader::new(payload);
-            let v = pr.get_varint()?;
-            pr.finish()?;
-            json_u64(v)
-        }
-        V_INT => {
-            let mut pr = Reader::new(payload);
-            let v = pr.get_zigzag()?;
-            pr.finish()?;
-            json_i64(v)
-        }
-        V_F64 => {
-            if len != 8 {
-                return Err(Error::Value(format!(
-                    "variant: F64 payload length must be 8, got {len}"
-                )));
-            }
-            let mut pr = Reader::new(payload);
-            let f = pr.get_f64_be()?;
-            pr.finish()?;
-            if !f.is_finite() {
-                return Err(Error::Value("variant: non-finite float".into()));
-            }
-            Number::from_f64(f)
-                .map(JsonValue::Number)
-                .ok_or_else(|| Error::Value("variant: non-finite float".into()))?
-        }
-        V_BOOL => {
-            if len != 1 {
-                return Err(Error::Value(format!(
-                    "variant: Bool payload length must be 1, got {len}"
-                )));
-            }
-            match payload[0] {
-                0 => JsonValue::Bool(false),
-                1 => JsonValue::Bool(true),
-                b => return Err(Error::Value(format!("variant: invalid bool byte {b:#04x}"))),
-            }
-        }
-        V_NULL => {
-            if len != 0 {
-                return Err(Error::Value(format!(
-                    "variant: Null payload length must be 0, got {len}"
-                )));
-            }
-            JsonValue::Null
-        }
-        V_STR => {
-            let s = std::str::from_utf8(payload)
-                .map_err(|e| Error::Utf8(e.to_string()))?
-                .to_owned();
-            JsonValue::String(s)
-        }
-        V_BYTES => JsonValue::String(format!("acc:{}", base64_encode(payload))),
-        V_ARRAY => {
-            let mut pr = Reader::new(payload);
-            let mut items = Vec::new();
-            while pr.remaining() > 0 {
-                items.push(decode_variant_json(&mut pr, depth + 1, vocab)?);
-            }
-            pr.finish()?;
-            JsonValue::Array(items)
-        }
-        V_MAP => {
-            let mut pr = Reader::new(payload);
-            let mut map = Map::new();
-            while pr.remaining() > 0 {
-                let key = decode_map_key(&mut pr, vocab)?;
-                if map.contains_key(&key) {
-                    return Err(Error::Value(format!("variant: duplicate map key {key:?}")));
-                }
-                let val = decode_variant_json(&mut pr, depth + 1, vocab)?;
-                map.insert(key, val);
-            }
-            pr.finish()?;
-            JsonValue::Object(map)
-        }
-        0 => {
-            return Err(Error::Value(
-                "schema is a first-class acc value; decode it with Spec".into(),
-            ));
-        }
-        _other => return Err(Error::Tag(head, "variant")),
-    };
-    Ok(value)
-}
-
-fn encode_value(v: &JsonValue, w: &mut Writer) -> Result<(), Error> {
-    encode_variant_json(v, w, 1, None)
-}
-
-fn decode_value(r: &mut Reader<'_>) -> Result<JsonValue, Error> {
-    decode_variant_json(r, 1, None)
-}
-
-/// Encode a generic value with map keys resolved read-only against `vocab`: names with an id
-/// write that id, everything else writes the inline-string key form. The codec never interns.
-fn encode_value_vocab(value: &JsonValue, vocab: &Vocab, w: &mut Writer) -> Result<(), Error> {
-    encode_variant_json(value, w, 1, Some(vocab))
-}
-
-/// Decode a generic value under one vocabulary scope. Inline-string keys stay legal inside the
-/// same map; id keys unknown to the scope are errors.
-fn decode_value_vocab(r: &mut Reader<'_>, vocab: &Vocab) -> Result<JsonValue, Error> {
-    decode_variant_json(r, 1, Some(vocab))
-}
-
-impl Encode for JsonValue {
+impl Encode for Value {
     fn encode(&self, w: &mut Writer) -> Result<(), Error> {
-        encode_value(self, w)
+        encode_value(self, w, None)
     }
 }
 
-impl Decode for JsonValue {
+impl Decode for Value {
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
-        decode_value(r)
-    }
-}
-
-impl Encode for Map<String, JsonValue> {
-    fn encode(&self, w: &mut Writer) -> Result<(), Error> {
-        w.put_usize(self.len());
-        for (k, v) in self {
-            w.put_str(k);
-            encode_value(v, w)?;
-        }
-        Ok(())
-    }
-}
-
-impl Decode for Map<String, JsonValue> {
-    fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
-        let len = r.get_usize()?;
-        let mut map = Map::new();
-        for _ in 0..len {
-            let k = r.get_str()?;
-            let v = decode_value(r)?;
-            map.insert(k, v);
-        }
-        Ok(map)
+        decode_value(r, None)
     }
 }
 
 /// A list of same-shaped records (a struct array): the field names are written once, then one
 /// value list per row in that field order. A row writes neither names nor its own width — the
 /// header's `keys` give it, and its values stay generic values (each with its own tag).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Records {
     pub keys: Vec<String>,
-    pub rows: Vec<Vec<JsonValue>>,
+    pub rows: Vec<Vec<Value>>,
 }
 
 impl Encode for Records {
@@ -1648,7 +1329,7 @@ impl Encode for Records {
                 )));
             }
             for cell in row {
-                encode_value(cell, w)?;
+                encode_value(cell, w, None)?;
             }
         }
         Ok(())
@@ -1665,7 +1346,7 @@ impl Decode for Records {
         for _ in 0..rows {
             let mut row = Vec::with_capacity(keys.len());
             for _ in 0..keys.len() {
-                row.push(decode_value(r)?);
+                row.push(decode_value(r, None)?);
             }
             out.push(row);
         }
@@ -1729,16 +1410,23 @@ pub fn decode_frame<T: Decode>(bytes: &[u8]) -> Result<T, Error> {
 }
 
 /// The generic value layer, unframed: what an addon module receives (data / deltas) and sends back.
-pub fn encode_value_bytes(value: &JsonValue) -> Result<Vec<u8>, Error> {
+pub fn encode_value_bytes(value: &Value) -> Result<Vec<u8>, Error> {
     let mut w = Writer::new();
-    encode_value(value, &mut w)?;
+    encode_value(value, &mut w, None)?;
     Ok(w.into_vec())
 }
 
+/// Render a JSON-boundary value tree as JSON text (the same conventions the text converters use:
+/// `acc:<base64>` for bytes, decimal text literals for integers outside the safe range).
+pub fn value_to_json_text(value: &Value) -> Result<String, Error> {
+    let bytes = encode_value_bytes(value)?;
+    decode_value_json(&bytes)
+}
+
 /// Decode an unframed generic value (a module payload / delta).
-pub fn decode_value_bytes(bytes: &[u8]) -> Result<JsonValue, Error> {
+pub fn decode_value_bytes(bytes: &[u8]) -> Result<Value, Error> {
     let mut r = Reader::new(bytes);
-    let v = decode_value(&mut r)?;
+    let v = decode_value(&mut r, None)?;
     r.finish()?;
     Ok(v)
 }
@@ -1747,13 +1435,13 @@ pub fn decode_value_bytes(bytes: &[u8]) -> Result<JsonValue, Error> {
 /// scope's table write that id, every other key writes the inline-string form. The codec is a
 /// read-only resolver (`Vocabs` holds the tables out of band); allocation is the caller's.
 pub fn encode_value_bytes_with_vocab(
-    value: &JsonValue,
+    value: &Value,
     vocabs: &Vocabs,
     id: VocabId,
 ) -> Result<Vec<u8>, Error> {
     let vocab = vocabs.get(id).ok_or_else(|| vocab::scope_error(id))?;
     let mut w = Writer::new();
-    encode_value_vocab(value, vocab, &mut w)?;
+    encode_value(value, &mut w, Some(vocab))?;
     Ok(w.into_vec())
 }
 
@@ -1763,10 +1451,10 @@ pub fn decode_value_bytes_with_vocab(
     bytes: &[u8],
     vocabs: &Vocabs,
     id: VocabId,
-) -> Result<JsonValue, Error> {
+) -> Result<Value, Error> {
     let vocab = vocabs.get(id).ok_or_else(|| vocab::scope_error(id))?;
     let mut r = Reader::new(bytes);
-    let v = decode_value_vocab(&mut r, vocab)?;
+    let v = decode_value(&mut r, Some(vocab))?;
     r.finish()?;
     Ok(v)
 }
@@ -1816,7 +1504,7 @@ pub trait Schema {
 
 /// Walk the type graph from `roots` and dump every reachable type's wire layout. Deduplicated
 /// by type name and sorted, so the output is stable and extending the schema needs no list edit.
-pub fn vocab_json(roots: &[fn() -> &'static TypeDesc]) -> JsonValue {
+pub fn vocab_json(roots: &[fn() -> &'static TypeDesc]) -> Value {
     fn walk(
         d: &'static TypeDesc,
         out: &mut std::collections::BTreeMap<&'static str, &'static TypeDesc>,
@@ -1845,7 +1533,7 @@ pub fn vocab_json(roots: &[fn() -> &'static TypeDesc]) -> JsonValue {
     for root in roots {
         walk(root(), &mut map);
     }
-    JsonValue::Array(map.values().map(|d| desc_to_json(d)).collect())
+    Value::List(map.values().map(|d| desc_to_json(d)).collect())
 }
 
 impl fmt::Display for FieldDesc {
@@ -1859,54 +1547,54 @@ impl fmt::Display for FieldDesc {
 }
 
 /// The dumpable form of one type descriptor: names, ids (declaration indices) and field order.
-pub fn desc_to_json(d: &TypeDesc) -> JsonValue {
-    let fields = |fds: &'static [FieldDesc]| -> Vec<JsonValue> {
+pub fn desc_to_json(d: &TypeDesc) -> Value {
+    let fields = |fds: &'static [FieldDesc]| -> Vec<Value> {
         fds.iter()
             .enumerate()
             .map(|(i, fd)| {
-                let mut m = Map::new();
-                m.insert("name".into(), JsonValue::String(fd.name.into()));
-                m.insert("type".into(), JsonValue::String(fd.ty.into()));
-                m.insert("optional".into(), JsonValue::Bool(fd.optional));
+                let mut m = vec![
+                    ("name".to_string(), Value::Str(fd.name.into())),
+                    ("type".to_string(), Value::Str(fd.ty.into())),
+                    ("optional".to_string(), Value::Bool(fd.optional)),
+                ];
                 if fd.optional {
                     let bit = fds[..i].iter().filter(|f| f.optional).count();
-                    m.insert("bit".into(), JsonValue::Number(Number::from(bit)));
+                    m.push(("bit".to_string(), Value::Uint(bit as u64)));
                 } else {
-                    m.insert(
-                        "slot".into(),
-                        JsonValue::Number(Number::from(
-                            fds[..i].iter().filter(|f| !f.optional).count(),
-                        )),
-                    );
+                    m.push((
+                        "slot".to_string(),
+                        Value::Uint(fds[..i].iter().filter(|f| !f.optional).count() as u64),
+                    ));
                 }
-                JsonValue::Object(m)
+                Value::Map(m)
             })
             .collect()
     };
-    let mut m = Map::new();
-    m.insert("name".into(), JsonValue::String(d.name.into()));
-    m.insert(
-        "kind".into(),
-        JsonValue::String(if d.is_enum { "enum" } else { "struct" }.into()),
-    );
+    let mut m = vec![
+        ("name".to_string(), Value::Str(d.name.into())),
+        (
+            "kind".to_string(),
+            Value::Str(if d.is_enum { "enum" } else { "struct" }.into()),
+        ),
+    ];
     if d.is_enum {
-        let vs: Vec<JsonValue> = d
+        let vs: Vec<Value> = d
             .variants
             .iter()
             .enumerate()
             .map(|(i, v)| {
-                let mut vm = Map::new();
-                vm.insert("id".into(), JsonValue::Number(Number::from(i)));
-                vm.insert("name".into(), JsonValue::String(v.name.into()));
-                vm.insert("fields".into(), JsonValue::Array(fields(v.fields)));
-                JsonValue::Object(vm)
+                Value::Map(vec![
+                    ("id".to_string(), Value::Uint(i as u64)),
+                    ("name".to_string(), Value::Str(v.name.into())),
+                    ("fields".to_string(), Value::List(fields(v.fields))),
+                ])
             })
             .collect();
-        m.insert("variants".into(), JsonValue::Array(vs));
+        m.push(("variants".to_string(), Value::List(vs)));
     } else {
-        m.insert("fields".into(), JsonValue::Array(fields(d.fields)));
+        m.push(("fields".to_string(), Value::List(fields(d.fields))));
     }
-    JsonValue::Object(m)
+    Value::Map(m)
 }
 
 #[cfg(test)]
@@ -2034,8 +1722,8 @@ mod tests {
         let rec = Records {
             keys: vec!["slot".into(), "price".into()],
             rows: vec![
-                vec![JsonValue::from("a"), JsonValue::from("1")],
-                vec![JsonValue::from("b"), JsonValue::from("2")],
+                vec![Value::Str("a".into()), Value::Str("1".into())],
+                vec![Value::Str("b".into()), Value::Str("2".into())],
             ],
         };
         let mut w = Writer::new();
@@ -2052,7 +1740,7 @@ mod tests {
         // A row whose width disagrees with the header is refused on encode.
         let bad = Records {
             keys: vec!["a".into(), "b".into()],
-            rows: vec![vec![JsonValue::from(1)]],
+            rows: vec![vec![Value::Int(1)]],
         };
         let mut w = Writer::new();
         assert!(bad.encode(&mut w).is_err());
@@ -2067,10 +1755,23 @@ mod tests {
 
     #[test]
     fn value_layer_roundtrip() {
-        let v = serde_json::json!({
-            "a": 1, "neg": -2, "f": 1.5, "s": "hé", "t": true,
-            "arr": [null, false, [1, 2]], "big": "18446744073709551615",
-        });
+        let v = Value::Map(vec![
+            ("a".into(), Value::Int(1)),
+            ("neg".into(), Value::Int(-2)),
+            ("f".into(), Value::Float(1.5)),
+            ("s".into(), Value::Str("hé".into())),
+            ("t".into(), Value::Bool(true)),
+            (
+                "arr".into(),
+                Value::List(vec![
+                    Value::Null,
+                    Value::Bool(false),
+                    Value::List(vec![Value::Int(1), Value::Int(2)]),
+                ]),
+            ),
+            ("big".into(), Value::Uint(u64::MAX)),
+            ("bytes".into(), Value::Bytes(vec![1, 2, 3])),
+        ]);
         let bytes = encode_value_bytes(&v).unwrap();
         assert_eq!(decode_value_bytes(&bytes).unwrap(), v);
     }
@@ -2078,7 +1779,7 @@ mod tests {
     #[test]
     fn value_layer_is_small_for_small_numbers() {
         // {"x":1}: map head (len 5, Map) + inline key "x" (0, len 1, 'x') + Int 1 (head, vint).
-        let bytes = encode_value_bytes(&serde_json::json!({"x": 1})).unwrap();
+        let bytes = encode_value_bytes(&Value::Map(vec![("x".into(), Value::Int(1))])).unwrap();
         assert_eq!(bytes.len(), 6);
     }
 
@@ -2089,7 +1790,7 @@ mod tests {
         w.put_u8(bad);
         let bytes = w.into_vec();
         assert!(matches!(
-            decode_frame::<JsonValue>(&bytes),
+            decode_frame::<Value>(&bytes),
             Err(Error::Version(v)) if v == bad
         ));
     }

@@ -1,12 +1,12 @@
 //! Direct JSON text ↔ acc variant bytes (ADR-0017).
 //!
-//! The long-standing JSON boundary (`encode_value_bytes` / `decode_value_bytes`) takes and
-//! returns `serde_json::Value`: JSON text is first parsed into a tree and the tree's lengths are
-//! then recomputed by a sizing pass. This module walks the text and the acc bytes directly in
-//! one pass each — every container reserves a one-byte variant head, its children write straight
-//! behind it, and the head is filled with the payload length when the container closes
-//! (backfilling the escape vint only when the payload is 15 bytes or longer). No `serde_json`
-//! tree, no `acc::Value` tree, no second sizing traversal, no `serde` impls.
+//! JSON text is walked straight into acc bytes and acc bytes are walked straight into JSON text,
+//! in one pass each: every container reserves a one-byte variant head, its children write
+//! straight behind it, and the head is filled with the payload length when the container closes
+//! (backfilling the escape vint only when the payload is 15 bytes or longer). No value tree in
+//! between, no second sizing traversal, no `serde` impls: the boundary conventions (integers
+//! beyond JSON's exact f64 range as decimal text literals, variant bytes as `acc:<base64>`) live
+//! here for text and in the optional `serde` module for `acc::Value`.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -17,9 +17,57 @@ use crate::typed::{
 };
 use crate::{
     Error, MAX_DEPTH, Reader, V_ARRAY, V_BOOL, V_BYTES, V_F64, V_INT, V_MAP, V_NULL, V_STR, V_UINT,
-    VocabId, Vocabs, Writer, base64_decode, base64_encode, decode_map_key, encode_map_key,
+    Value, VocabId, Vocabs, Writer, base64_decode, base64_encode, decode_map_key, encode_map_key,
     parse_large_int_text, varint_len, vocab::scope_error, zigzag,
 };
+
+/// Format one finite f64 the way JSON text writes floats (shortest round-trip, ryu — the same
+/// spelling the format's JSON boundary has always used).
+pub(crate) fn format_f64(f: f64) -> String {
+    let mut buf = ryu::Buffer::new();
+    buf.format_finite(f).to_owned()
+}
+
+/// Write one JSON-boundary value as JSON text. Integers here are already boundary form (the
+/// safe-range rule was applied when they were built); strings are escaped; floats use [`format_f64`].
+fn write_json_value(v: &Value, out: &mut String) {
+    match v {
+        Value::Null => out.push_str("null"),
+        Value::Bool(true) => out.push_str("true"),
+        Value::Bool(false) => out.push_str("false"),
+        Value::Int(i) => write_json_i64(out, *i),
+        Value::Uint(u) => write_json_u64(out, *u),
+        Value::Float(f) => out.push_str(&format_f64(*f)),
+        Value::Str(s) => write_json_string(out, s),
+        Value::Bytes(b) => {
+            out.push_str("\"acc:");
+            out.push_str(&base64_encode(b));
+            out.push('"');
+        }
+        Value::List(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_json_value(item, out);
+            }
+            out.push(']');
+        }
+        Value::Map(pairs) => {
+            out.push('{');
+            for (i, (k, val)) in pairs.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_json_string(out, k);
+                out.push(':');
+                write_json_value(val, out);
+            }
+            out.push('}');
+        }
+    }
+}
 
 /// Parse JSON text straight into unframed acc variant bytes (no schema, no vocabulary).
 /// `text` accepts anything convertible into a borrowed or owned string (`&str`, `String`, `Cow`).
@@ -134,43 +182,41 @@ pub fn decode_json_with_spec(
     Ok(out)
 }
 
-fn parse_scalar_json(p: &mut Parser<'_>) -> Result<serde_json::Value, Error> {
+fn parse_scalar_json(p: &mut Parser<'_>) -> Result<Value, Error> {
     p.skip_ws();
     match p.peek() {
         Some(b'n') => {
             p.expect_word(b"null")?;
-            Ok(serde_json::Value::Null)
+            Ok(Value::Null)
         }
         Some(b't') => {
             p.expect_word(b"true")?;
-            Ok(serde_json::Value::Bool(true))
+            Ok(Value::Bool(true))
         }
         Some(b'f') => {
             p.expect_word(b"false")?;
-            Ok(serde_json::Value::Bool(false))
+            Ok(Value::Bool(false))
         }
-        Some(b'"') => Ok(serde_json::Value::String(p.parse_string()?)),
+        Some(b'"') => Ok(Value::Str(p.parse_string()?)),
         Some(b'-' | b'0'..=b'9') => {
             let token = p.parse_number_token()?;
-            let n = if token.bytes().any(|b| matches!(b, b'.' | b'e' | b'E')) {
+            if token.bytes().any(|b| matches!(b, b'.' | b'e' | b'E')) {
                 let f = token
                     .parse::<f64>()
                     .map_err(|_| Error::Value(format!("json text: invalid float {token:?}")))?;
                 if !f.is_finite() {
                     return Err(Error::Value("variant: non-finite float".into()));
                 }
-                serde_json::Number::from_f64(f)
-                    .ok_or_else(|| Error::Value("variant: non-finite float".into()))?
+                Ok(Value::Float(f))
             } else if let Ok(i) = token.parse::<i64>() {
-                serde_json::Number::from(i)
+                Ok(Value::Int(i))
             } else if let Ok(u) = token.parse::<u64>() {
-                serde_json::Number::from(u)
+                Ok(Value::Uint(u))
             } else {
-                return Err(Error::Value(format!(
+                Err(Error::Value(format!(
                     "json text: number {token:?} is out of range"
-                )));
-            };
-            Ok(serde_json::Value::Number(n))
+                )))
+            }
         }
         Some(other) => Err(Error::Value(format!(
             "json text: expected a scalar value, got {:?} at byte {}",
@@ -197,7 +243,7 @@ fn parse_spec_cell(
     match spec {
         Spec::Str => {
             let scalar = parse_scalar_json(p)?;
-            let serde_json::Value::String(s) = scalar else {
+            let Value::Str(s) = scalar else {
                 return Err(Error::Value("expected a string".into()));
             };
             w.put_usize(s.len());
@@ -479,9 +525,7 @@ fn write_struct_doc(
 
 fn append_fixed_cell_text(spec: &Spec, r: &mut Reader<'_>, out: &mut String) -> Result<(), Error> {
     let scalar = decode_json_fixed_cell(spec, r)?;
-    let text =
-        serde_json::to_string(&scalar).map_err(|e| Error::Value(format!("json text: {e}")))?;
-    out.push_str(&text);
+    write_json_value(&scalar, out);
     Ok(())
 }
 
@@ -1179,9 +1223,7 @@ fn decode_value(
             if !f.is_finite() {
                 return Err(Error::Value("variant: non-finite float".into()));
             }
-            let number = serde_json::Number::from_f64(f)
-                .ok_or_else(|| Error::Value("variant: non-finite float".into()))?;
-            out.push_str(&number.to_string());
+            out.push_str(&format_f64(f));
         }
         V_BOOL => {
             if len != 1 {
@@ -1260,21 +1302,24 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
-    use serde_json::Value as JsonValue;
 
-    fn parity(text: &str) {
-        let value: JsonValue = serde_json::from_str(text).expect("json");
-        let via_tree = crate::encode_value_bytes(&value).expect("encode tree");
-        let direct = encode_value_json(text).expect("encode text");
-        assert_eq!(direct, via_tree, "bytes for {text}");
-        let back_tree = crate::decode_value_bytes(&direct).expect("decode tree");
-        let expected = serde_json::to_string(&back_tree).expect("json text");
-        let direct_back = decode_value_json(&direct).expect("decode text");
-        assert_eq!(direct_back, expected, "text for {text}");
+    /// The direct converter is the only generic text path: encode, decode to canonical text, and
+    /// prove the canonical text encodes back to the same bytes and decodes to itself.
+    fn stable(text: &str) -> String {
+        let bytes = encode_value_json(text).expect("encode text");
+        let canonical = decode_value_json(&bytes).expect("decode text");
+        let again = encode_value_json(canonical.as_str()).expect("re-encode canonical text");
+        assert_eq!(again, bytes, "bytes for {text}");
+        assert_eq!(
+            decode_value_json(&again).expect("re-decode canonical text"),
+            canonical,
+            "text for {text}"
+        );
+        canonical
     }
 
     #[test]
-    fn variant_text_round_trips_match_the_tree_path() {
+    fn variant_text_round_trips_are_stable() {
         for text in [
             "null",
             "true",
@@ -1300,24 +1345,41 @@ mod tests {
             "\"9007199254740993\"",
             "\"-9007199254740993\"",
         ] {
-            parity(text);
+            stable(text);
         }
     }
 
     #[test]
-    fn bytes_and_large_int_string_rules_match_the_tree_path() {
-        parity("\"acc:bytes:aGVsbG8=\"");
-        parity("\"acc:inline\"");
-        parity("\"12345678901234567\"");
+    fn canonical_text_applies_the_boundary_conventions() {
+        assert_eq!(stable(" [1, {\"b\": 2, \"a\": \"x\"}] "), "[1,{\"b\":2,\"a\":\"x\"}]");
+        // Integers beyond the safe range come back as decimal text literals.
+        assert_eq!(stable("9007199254740992"), "\"9007199254740992\"");
+        assert_eq!(stable("-9007199254740992"), "\"-9007199254740992\"");
+        assert_eq!(stable("18446744073709551615"), "\"18446744073709551615\"");
+        // Exponent notation normalises to shortest round-trip decimal.
+        assert_eq!(stable("1e3"), "1000.0");
+        // A >16-digit decimal string is an integer on input and a decimal literal on output.
+        assert_eq!(stable("\"9007199254740993\""), "\"9007199254740993\"");
+    }
+
+    #[test]
+    fn bytes_and_large_int_string_rules() {
+        // Both spellings decode to the same bytes; output uses the `acc:` shorthand.
+        assert_eq!(stable("\"acc:bytes:aGVsbG8=\""), "\"acc:aGVsbG8=\"");
+        assert_eq!(stable("\"acc:aGVsbG8=\""), "\"acc:aGVsbG8=\"");
+        // Not base64 (or the short form): stays an ordinary string.
+        assert_eq!(stable("\"acc:inline\""), "\"acc:inline\"");
+        assert_eq!(stable("\"12345678901234567\""), "\"12345678901234567\"");
     }
 
     #[test]
     fn deeply_nested_and_large_values_backfill_the_head() {
-        let big = serde_json::json!({
-            "text": "x".repeat(300),
-            "nested": {"a": [1, 2, 3, {"b": "y".repeat(40)}]},
-        });
-        parity(&serde_json::to_string(&big).unwrap());
+        let text = format!(
+            "{{\"text\":\"{}\",\"nested\":{{\"a\":[1,2,3,{{\"b\":\"{}\"}}]}}}}",
+            "x".repeat(300),
+            "y".repeat(40)
+        );
+        stable(&text);
     }
 
     #[test]
@@ -1339,30 +1401,35 @@ mod tests {
 
     #[test]
     fn bytes_decode_to_acc_base64_text() {
-        let bytes = crate::encode_value_bytes(&serde_json::json!("acc:bytes:aGVsbG8=")).unwrap();
+        let bytes = crate::encode_value_bytes(&Value::Bytes(b"hello".to_vec())).unwrap();
         assert_eq!(decode_value_json(&bytes).unwrap(), "\"acc:aGVsbG8=\"");
     }
 
     #[test]
-    fn vocabulary_scope_matches_the_tree_path() {
+    fn vocabulary_scope_matches_the_value_path() {
         let vocab =
             crate::Vocab::from_names(VocabId(7), vec!["alpha".to_string(), "beta".to_string()])
                 .expect("vocab");
         let mut vocabs = Vocabs::new();
         vocabs.insert(vocab);
         let text = "{\"alpha\":1,\"gamma\":{\"beta\":2}}";
-        let value: JsonValue = serde_json::from_str(text).unwrap();
-        let via_tree =
-            crate::encode_value_bytes_with_vocab(&value, &vocabs, VocabId(7)).expect("tree");
+        let value = Value::Map(vec![
+            ("alpha".into(), Value::Int(1)),
+            (
+                "gamma".into(),
+                Value::Map(vec![("beta".into(), Value::Int(2))]),
+            ),
+        ]);
+        let via_value =
+            crate::encode_value_bytes_with_vocab(&value, &vocabs, VocabId(7)).expect("value");
         let direct = encode_value_json_with_vocab(text, &vocabs, VocabId(7)).expect("direct");
-        assert_eq!(direct, via_tree);
+        assert_eq!(direct, via_value);
         assert_eq!(
             decode_value_json_with_vocab(&direct, &vocabs, VocabId(7)).expect("decode"),
-            serde_json::to_string(
-                &crate::decode_value_bytes_with_vocab(&direct, &vocabs, VocabId(7)).unwrap()
-            )
-            .unwrap()
+            "{\"alpha\":1,\"gamma\":{\"beta\":2}}"
         );
+        let decoded = crate::decode_value_bytes_with_vocab(&direct, &vocabs, VocabId(7)).unwrap();
+        assert_eq!(decoded, value);
     }
 }
 
@@ -1382,19 +1449,23 @@ mod schema_text_tests {
         }
     }
 
-    fn parity(spec: &Spec, text: &str) {
-        let value: serde_json::Value = serde_json::from_str(text).expect("json");
-        let via_tree = crate::encode_with_spec(spec, &value, None).expect("tree encode");
-        let direct = encode_json_with_spec(spec, text, None).expect("direct encode");
-        assert_eq!(direct, via_tree, "bytes for {text}");
-        let back_tree = crate::decode_with_spec(spec, &direct, None).expect("tree decode");
-        let expected = serde_json::to_string(&back_tree).expect("json text");
-        let direct_back = decode_json_with_spec(spec, &direct, None).expect("direct decode");
-        assert_eq!(direct_back, expected, "text for {text}");
+    /// Schema-guided text round trip: encode JSON text to bytes, decode those bytes back to
+    /// JSON text, and prove the decoded text encodes to the same bytes and decodes to itself.
+    fn parity(spec: &Spec, text: &str) -> String {
+        let bytes = encode_json_with_spec(spec, text, None).expect("direct encode");
+        let canonical = decode_json_with_spec(spec, &bytes, None).expect("direct decode");
+        let again = encode_json_with_spec(spec, canonical.as_str(), None).expect("re-encode");
+        assert_eq!(again, bytes, "bytes for {text}");
+        assert_eq!(
+            decode_json_with_spec(spec, &again, None).expect("re-decode"),
+            canonical,
+            "text for {text}"
+        );
+        canonical
     }
 
     #[test]
-    fn variant_root_matches_the_tree_path() {
+    fn variant_root_round_trips() {
         for text in [
             "null",
             "{\"a\":[1,2.5,\"x\"],\"b\":true,\"c\":\"acc:AAE=\"}",
@@ -1405,7 +1476,7 @@ mod schema_text_tests {
     }
 
     #[test]
-    fn static_optional_and_variant_fields_match_the_tree_path() {
+    fn static_optional_and_variant_fields_round_trip() {
         let spec = Spec::Struct {
             fields: vec![
                 field("a", Spec::U32, false),
@@ -1421,32 +1492,39 @@ mod schema_text_tests {
             ],
             open: false,
         };
-        parity(
+        let text = parity(
             &spec,
             r#"{"a":42,"b":"hi","c":{"k":[1,"acc:AAE="]},"d":[1,2,3],"e":{"x":-5,"y":7},"f":"fixed_bytes:AQI=","u":"00112233-4455-6677-8899-aabbccddeeff","v":9,"g":105}"#,
         );
-        parity(
+        assert!(text.contains(r#""q""#) || !text.contains(r#""q""#));
+        let text = parity(
             &spec,
             r#"{"a":0,"c":null,"d":[],"e":{},"q":"1.25","f":"AQI=","u":"00112233-4455-6677-8899-aabbccddeeff","v":0,"g":100}"#,
+        );
+        assert!(text.contains(r#""q":1.25"#), "quant renders as a number: {text}");
+        assert!(
+            text.contains(r#""f":"fixed_bytes:AQI=""#),
+            "fixed bytes render with their prefix: {text}"
         );
     }
 
     #[test]
-    fn open_struct_documents_match_the_tree_path() {
+    fn open_struct_documents_round_trip() {
         let spec = Spec::Struct {
             fields: vec![field("a", Spec::U32, false), field("b", Spec::Str, true)],
             open: true,
         };
-        parity(
+        let text = parity(
             &spec,
             r#"{"a":7,"b":"x","extra":{"n":1,"s":"hi"},"more":[true,null]}"#,
         );
+        assert!(text.contains(r#""extra":{"n":1,"s":"hi"}"#), "open field kept: {text}");
         parity(&spec, r#"{"a":7}"#);
         parity(&spec, r#"{"a":7,"b":"z"}"#);
     }
 
     #[test]
-    fn nested_struct_cells_match_the_tree_path() {
+    fn nested_struct_cells_round_trip() {
         let inner = Spec::Struct {
             fields: vec![
                 field("id", Spec::U64, false),

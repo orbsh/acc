@@ -34,4 +34,4 @@ ADR-0003 把词表做成了 map 级模式：一个 tag 表示整个 map 的键�
 - `VERSION` 9 → 10；每个通用层的 map 都换 tag 字节（v9 `TAG_MAP` 10 的条目多一个 `0` 转义；v9 `TAG_MAP_VOCAB` 11 的 id 条目字节不变、挪到 tag 10 下），每个 schema 驱动的 `Spec::Map` 格都换键字节（同样的 `0` 转义）；各消费方 golden 都会变：fluxen 帧、reflux Python 绑定测试、okm 文档（`__okm_dynamic__` map 与 dynamic-only 根）、`acc-wasm` 及其 Node golden、`bindings/acc-py`。
 - API 表面：编码函数改收 `&Vocab` 而非 `&mut Vocab`（不做内部修改）；`encode_value_bytes_with_vocab`、`TypedRecords::encode_with_vocab`、`encode_value_with_spec` 随之调整；schema 驱动的编解码路径把可选作用域同时穿进 `Spec::Map` 格与 `Spec::Dynamic` 格；解码签名除接受两种键形态外不变。
 - 落地时同步的文档：ADR-0003（状态行与决策 4–5）、ADR-0006/0008/0010 中 `TAG_MAP_VOCAB`/tag 11 的提及、README 层次与想法 6、`docs/internals/wire-format.md`、PLAN Phase 9（已随 ADR-0014 落地）。
-- 测试：混合 map（id 与内联并存）、只含内联键的无作用域 map、无作用域的 id 键拒收、跨形态重复键、嵌套 map 共作用域、`TypedRecords`/`encode_with_spec` 的动态格、schema 驱动 `Spec::Map` 格的两种键形态与无作用域情形、旧 tag 11 按未知 tag 拒收。
+- 测试：混合 map（id 与内联并存）、只含内联键的无作用域 map、无作用域的 id 键拒收、跨形态重复键、嵌套 map 共作用域、`TypedRecords`/`encode_value_with_spec` 的动态格、schema 驱动 `Spec::Map` 格的两种键形态与无作用域情形、旧 tag 11 按未知 tag 拒收。

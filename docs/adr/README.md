@@ -18,6 +18,8 @@
 - [0014 — Storage-first value model: okm's types in one document layout](0014-storage-first-value-model.md)
 - [0015 — Container payload lengths and direct Rust typed encoding](0015-container-lengths-and-direct-rust-encoding.md)
 - [0016 — Runtime encoding options replace the compile-time profiles](0016-runtime-encoding-options.md)
+- [0017 — Direct JSON text ↔ acc bytes](0017-direct-json-text.md)
+- [0018 — `acc::Value` is the single value tree; `serde_json` is not a dependency](0018-acc-value-is-the-value-tree.md)
 
 ## Moved from okm (value/encoding decisions)
 

@@ -43,6 +43,6 @@ That is one point on a spectrum. JSON, CBOR and MessagePack repeat the keys on e
 
 ## Consequences
 
-- Producers pass rows as JSON objects (`TypedRecords { schema: Spec, rows: Vec<Value> }`); a missing required key, an unknown key, or a cell of the wrong kind is an encode-time error, and decoding returns objects with absent optionals omitted.
+- Producers pass rows as `acc::Value` maps keyed by field name (`TypedRecords { schema: Spec, rows: Vec<Value> }`); a missing required key, an unknown key, or a cell of the wrong kind is an encode-time error, and decoding returns objects with absent optionals omitted.
 - The same schema tree is the input to the JSON Schema converter (ADR-0004); vocabulary stays a map-key mechanism for dynamic maps (ADR-0003) and does not change how structs name their fields.
 - A nested schema is a tree, not a reference graph: recursive types are not expressible (a type cannot contain itself). Depth cap 64 is the guard; recursive schemas, if ever needed, introduce named references (the vocabulary work already has the table mechanism).

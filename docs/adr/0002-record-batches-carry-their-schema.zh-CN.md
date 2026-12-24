@@ -33,6 +33,6 @@
 
 ## 后果
 
-- 生产方用 JSON 对象传行（`TypedRecords { schema: Spec, rows: Vec<Value> }`）；缺必填键、出现未知键或格子类型不对在编码期报错，解码时缺席的可选字段从对象里省去。
+- 生产方用按字段名索引的 `acc::Value` map 传行（`TypedRecords { schema: Spec, rows: Vec<Value> }`）；缺必填键、出现未知键或格子类型不对在编码期报错，解码时缺席的可选字段从对象里省去。
 - 同一棵 schema 树是 JSON Schema 转换器的输入（ADR-0004）；词表仍是动态 map 的键机制（ADR-0003），不改变 struct 字段的命名方式。
 - 嵌套 schema 是树而非引用图：递归类型无法表达（类型不能包含自己）。深度上限 64 是护栏；若将来需要递归 schema，再引入命名引用（词表工作已经有表机制）。

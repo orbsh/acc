@@ -9,9 +9,8 @@
 
 use acc::{
     Decode, Encode, Field, Reader, Spec, Value, Vocab, VocabId, Writer, decode_value_with_spec,
-    decode_with_spec, encode_value_with_spec, encode_with_spec,
+    encode_value_with_spec,
 };
-use serde_json::json;
 
 fn field(name: &str, ty: Spec) -> Field {
     Field {
@@ -109,20 +108,20 @@ fn native_ints_preserve_sign_and_zero() {
 #[test]
 fn json_boundary_uses_typed_bytes_and_tagged_variant_strings() {
     let spec = st(vec![field("raw", Spec::FixedBytes(4))]);
-    let value = json!({"raw": "fixed_bytes:AQIDBA=="});
-    let bytes = encode_with_spec(&spec, &value, None).expect("json encode");
+    let value = r#"{"raw":"fixed_bytes:AQIDBA=="}"#;
+    let bytes = acc::encode_json_with_spec(&spec, value, None).expect("json encode");
     // fixed required 4 bytes followed by flags 0x00 (flexible? no: no optional/variable/open).
     assert_eq!(&bytes[..4], &[1, 2, 3, 4]);
     assert_eq!(
-        decode_with_spec(&spec, &bytes, None).expect("json decode"),
+        acc::decode_json_with_spec(&spec, &bytes, None).expect("json decode"),
         value
     );
 
     let variant_spec = st(vec![field("dyn", Spec::Variant)]);
-    let value = json!({"dyn": {"raw": "acc:3q2+7w==", "text": "hello"}});
-    let bytes = encode_with_spec(&variant_spec, &value, None).expect("json encode variant");
+    let value = r#"{"dyn":{"raw":"acc:3q2+7w==","text":"hello"}}"#;
+    let bytes = acc::encode_json_with_spec(&variant_spec, value, None).expect("json encode variant");
     assert_eq!(
-        decode_with_spec(&variant_spec, &bytes, None).expect("json decode variant"),
+        acc::decode_json_with_spec(&variant_spec, &bytes, None).expect("json decode variant"),
         value
     );
 }

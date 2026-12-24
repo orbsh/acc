@@ -10,7 +10,7 @@ ADR-0002 让 schema 成为 acc 值的方式是通过通用值层编码 `Spec`：
 `{"struct":[{"name":…,"type":"str"}…]}` 这样的 map，带通用 tag 和 `name`/`type` 这类键名。
 这证明了自描述可行，但一个闭合的十种类型语法硬套 JSON 形状的层，代价很明显：两列 schema
 `{slot: str, price: uint}` 要 58 字节（通用 map tag、键名字符串、数组、字段 map）；解码先分配
-一棵 `serde_json::Value` 树，再校验并转换成 `Spec`。通用层也没法说“这是一个 schema”——schema
+一棵值树，再校验并转换成 `Spec`。通用层也没法说“这是一个 schema”——schema
 值看起来和普通 map 一样。
 
 ## 决定

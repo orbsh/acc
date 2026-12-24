@@ -6,7 +6,7 @@
 
 ## 背景
 
-`acc` crate 起初在 `fluxen` 的 workspace 里（该仓库的 ADR 0080）。它本身已经是通用的：只依赖 `serde_json` 和 `thiserror`，没有任何代码引用 fluxen 类型。它的派生（`AccWire`）也只引用 `::acc::*` 路径，只是和 fluxen 自己的派生一起放在 `accrete_macro` 里。
+`acc` crate 起初在 `fluxen` 的 workspace 里（该仓库的 ADR 0080）。它本身已经是通用的：只依赖 `thiserror`（加上浮点文本用的 `ryu` 和可选的 `serde` feature，ADR-0018），没有任何代码引用 fluxen 类型。它的派生（`AccWire`）也只引用 `::acc::*` 路径，只是和 fluxen 自己的派生一起放在 `accrete_macro` 里。
 
 这个格式的使用方已经超出 fluxen：reflux 携带同一编解码器的 Python 绑定和 Rust SDK，DevTools 扩展带一个值层的 wasm 解码器，okm 正在评估把值层和类型化行作为负载编码。格式工作也有自己的节奏：v3 和 v4 两次线格式变更都连带 reflux 重编、wasm 重建和 golden 重写——一个库的发布成本原本挂在 UI 项目的发布线上。接下来的步骤（带 schema 的记录批、词表接口、JSON Schema 转换）是格式决定，不是渲染器决定。
 

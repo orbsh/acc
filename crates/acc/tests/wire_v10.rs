@@ -9,7 +9,7 @@
 
 use acc::{
     Decode, Encode, Field, Reader, Spec, Value, Vocab, VocabId, Writer, decode_value_with_spec,
-    decode_with_spec, encode_value_with_spec, encode_with_spec,
+    encode_value_with_spec,
 };
 
 fn field(name: &str, ty: Spec) -> Field {
@@ -41,7 +41,7 @@ fn schema_bytes(spec: &Spec) -> Vec<u8> {
 #[test]
 fn variant_examples_match_the_wire_reference() {
     // {"a": 1}: map head 0x59 = payload_len 5 << 4 | Map(9).
-    let bytes = acc::encode_value_bytes(&serde_json::json!({"a": 1})).expect("encode");
+    let bytes = acc::encode_value_bytes(&map(vec![("a", Value::Int(1))])).expect("encode");
     assert_eq!(bytes, vec![0x59, 0x00, 0x01, 0x61, 0x12, 0x02]);
 
     // Int -1 zigzags to 1: head 0x12 (len 1, Int 2), payload 0x01.
@@ -93,7 +93,7 @@ fn variant_array_has_no_count_and_skips_unknown_nibbles() {
 fn map_keys_are_per_entry_inline_or_vocab_id() {
     let mut vocabs = acc::Vocabs::new();
     vocabs.insert(Vocab::from_names(VocabId(1), ["a"]).expect("vocab"));
-    let value = serde_json::json!({"a": 1, "b": 2});
+    let value = map(vec![("a", Value::Int(1)), ("b", Value::Int(2))]);
     let bytes = acc::encode_value_bytes_with_vocab(&value, &vocabs, VocabId(1)).unwrap();
     // The key "a" is id 1; "b" is inline: 0x00 len 1 'b'.
     assert!(!bytes.windows(1).any(|w| w == b"a"));
@@ -305,7 +305,17 @@ fn json_boundary_round_trips_wrappers() {
         ],
         open: false,
     };
-    let value = serde_json::json!({"s": "hi", "v": {"k": [1, true]}, "b": "fixed_bytes:qrs="});
-    let bytes = encode_with_spec(&spec, &value, None).unwrap();
-    assert_eq!(decode_with_spec(&spec, &bytes, None).unwrap(), value);
+    let value = map(vec![
+        ("s", Value::Str("hi".into())),
+        (
+            "v",
+            map(vec![(
+                "k",
+                Value::List(vec![Value::Int(1), Value::Bool(true)]),
+            )]),
+        ),
+        ("b", Value::Bytes(vec![0xaa, 0xbb])),
+    ]);
+    let bytes = encode_value_with_spec(&spec, &value, None).unwrap();
+    assert_eq!(decode_value_with_spec(&spec, &bytes, None).unwrap(), value);
 }

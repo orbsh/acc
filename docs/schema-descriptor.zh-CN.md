@@ -2,7 +2,7 @@
 
 > **语言：** [English](schema-descriptor.md)（主版本） · 中文
 
-`Spec` 有一种 JSON 形状的描述符形态：`Spec::to_value()` 把 `Spec` 渲染成 JSON 值，`Spec::from_value(&Value)` 读回来。它是显示和交换形态，不是线上 schema，也不是 JSON Schema。线上 schema 是一等 acc 值（`TAG_SCHEMA` tag 0 加紧凑 schema 语法，见 [wire-format.zh-CN.md](internals/wire-format.zh-CN.md)）；JSON Schema 是 ADR-0004 里另一套 `Spec::to_json_schema` / `Spec::from_json_schema` 转换。描述符形态的用途是让调用方把 schema 当作普通 JSON 携带——例如 JSON 动作里一个名为 `schema` 的字段——不需要第二条二进制 schema 通道。
+`Spec` 有一种 JSON 形状的描述符形态：`Spec::to_value()` 把 `Spec` 渲染成 `acc::Value` 树（JSON 边界树，用 `value_to_json_text` 写出文本），`Spec::from_value(&Value)` 读回来。它是显示和交换形态，不是线上 schema，也不是 JSON Schema。线上 schema 是一等 acc 值（`TAG_SCHEMA` tag 0 加紧凑 schema 语法，见 [wire-format.zh-CN.md](internals/wire-format.zh-CN.md)）；JSON Schema 是 ADR-0004 里另一套 `Spec::to_json_schema` / `Spec::from_json_schema` 转换。描述符形态的用途是让调用方把 schema 当作普通 JSON 携带——例如 JSON 动作里一个名为 `schema` 的字段——不需要第二条二进制 schema 通道。
 
 转换发生在 `Spec` 树和 JSON 值之间。它不注册名字、不解析引用、不建立 schema 注册表：树的每个节点都内联写出。
 
@@ -137,12 +137,21 @@ field       := {"name": string, "type": descriptor, "optional": true?}
 ## 在 Rust 中读写
 
 ```rust
-let descriptor = serde_json::json!({
-    "struct": [
-        {"name": "slot", "type": "str"},
-        {"name": "price", "type": "str"}
-    ]
-});
+use acc::Value;
+
+let descriptor = Value::Map(vec![(
+    "struct".into(),
+    Value::List(vec![
+        Value::Map(vec![
+            ("name".into(), Value::Str("slot".into())),
+            ("type".into(), Value::Str("str".into())),
+        ]),
+        Value::Map(vec![
+            ("name".into(), Value::Str("price".into())),
+            ("type".into(), Value::Str("str".into())),
+        ]),
+    ]),
+)]);
 let spec = acc::Spec::from_value(&descriptor)?;
 let canonical = spec.to_value()?;
 ```

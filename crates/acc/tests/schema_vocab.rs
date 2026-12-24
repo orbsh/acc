@@ -10,7 +10,9 @@
 use acc::{
     Decode, Encode, Field, Reader, SchemaVocab, SchemaVocabs, Spec, TypedRecords, VocabId, Writer,
 };
-use serde_json::{Value, json};
+
+mod common;
+use common::parse_with;
 
 fn field(name: &str, ty: Spec) -> Field {
     Field {
@@ -60,8 +62,11 @@ fn nested_compound_schemas_reference_the_declared_vocabulary() {
     schemas.insert(table);
 
     let rows = vec![
-        json!({"a": {"x": "hi", "n": 1}, "b": {"x": "b", "n": 2}, "c": [{"x": "c", "n": 3}]}),
-        json!({"a": {"x": "", "n": 0}, "c": []}),
+        parse_with(
+            &root,
+            r#"{"a":{"x":"hi","n":1},"b":{"x":"b","n":2},"c":[{"x":"c","n":3}]}"#,
+        ),
+        parse_with(&root, r#"{"a":{"x":"","n":0},"c":[]}"#),
     ];
     let batch = TypedRecords {
         schema: root.clone(),
@@ -113,8 +118,8 @@ fn scalars_stay_inline_and_unmatched_schemas_are_inline() {
     schemas.insert(table);
 
     let batch = TypedRecords {
+        rows: vec![parse_with(&spec, r#"{"s":"a","u":1}"#)],
         schema: spec,
-        rows: vec![json!({"s": "a", "u": 1})],
     };
     let plain = encode(&batch);
     let mut w = Writer::new();
@@ -219,11 +224,11 @@ fn optional_and_required_refs_round_trip_all_kinds() {
     table.intern(&inner).expect("intern");
     schemas.insert(table);
     let rows = vec![
-        json!({"rows": [{"a": 1}], "maybe": [{"b": 2}]}),
-        json!({"rows": []}),
+        parse_with(&root, r#"{"rows":[{"a":1}],"maybe":[{"b":2}]}"#),
+        parse_with(&root, r#"{"rows":[]}"#),
     ];
     let batch = TypedRecords {
-        schema: root,
+        schema: root.clone(),
         rows: rows.clone(),
     };
     let mut w = Writer::new();
@@ -238,5 +243,4 @@ fn optional_and_required_refs_round_trip_all_kinds() {
         TypedRecords::decode_with_schema_vocab(&mut r, &schemas, VocabId(7)).expect("decode");
     r.finish().expect("no trailing bytes");
     assert_eq!(back.rows, rows);
-    let _: Vec<Value> = rows;
 }

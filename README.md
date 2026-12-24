@@ -12,7 +12,7 @@ The schema is not an external IDL and not a second wire format: it is a first-cl
 
 - **Declared values** — closed types encode their fields by the schema: a presence bitmap for optional fields, positional values in declaration order, no field names, no type bytes, no frame lengths. `AccWire` generates the codec for Rust types (untouched by the v10 value model).
 - **Direct typed Rust values** — `AccTyped` generates the v10 struct-document layout (`TypedDocument` / `TypedCell`) straight from Rust fields, with one-byte optimistic `payload_len` backfill and no JSON or `acc::Value` tree. Layout choices are a runtime `Options` value: `Options::default()` (or `Options::COMPACT`) writes unsigned integers as vints, `Options::FIXED` keeps their declared fixed widths, `with_int_encoding` derives a variant from a preset; `encode_typed_bytes_with` / `decode_typed_bytes_with` take it (the plain `encode_typed_bytes` / `decode_typed_bytes` use the default) and nested types follow the same options. The older `AccWire` declared layer stays untouched. `#[acc(open)]` on the struct declares the schema's open root variant segment (not an encoding option): closed structs encode/decode as `T` and reject unknown fields; open structs implement `TypedOpenDocument` and their API shape is `(T, Value)` (extras is a variant map; empty map/`Null` means no root segment; no heap allocation). The open/closed bit lives in the schema, never inferred per value; fully dynamic data uses `Spec::Variant` / `acc::Value`.
-- **The variant layer** — an arbitrary self-describing value (null, bool, uint, int, f64, string, bytes, array, ordered map) carries one head byte `payload_len << 4 | type` (payload 0..14 inline, 15 = escape vint), then its payload; containers are length-delimited without a count, and every value is skippable from its head. This is the schema-less escape hatch. The normal path uses the native `acc::Value` tree (`encode_value_with_spec`/`decode_value_with_spec`); `serde_json` forms and base64 are the interchange boundary only. JSON text can cross straight to/from acc bytes without either tree at both layers: `encode_value_json` / `decode_value_json` (and `_with_vocab`) for the schema-less variant layer, and `encode_json_with_spec` / `decode_json_with_spec` for every `Spec` shape (static/optional/variant fields, root variant, open structs) — one pass, per-container head backfill (ADR-0017).
+- **The variant layer** — an arbitrary self-describing value (null, bool, uint, int, f64, string, bytes, array, ordered map) carries one head byte `payload_len << 4 | type` (payload 0..14 inline, 15 = escape vint), then its payload; containers are length-delimited without a count, and every value is skippable from its head. This is the schema-less escape hatch. The normal path uses the native `acc::Value` tree (`encode_value_with_spec`/`decode_value_with_spec`); JSON is a boundary, not a working tree. JSON text can cross straight to/from acc bytes without either tree at both layers: `encode_value_json` / `decode_value_json` (and `_with_vocab`) for the schema-less variant layer, and `encode_json_with_spec` / `decode_json_with_spec` for every `Spec` shape (static/optional/variant fields, root variant, open structs) — one pass, per-container head backfill (ADR-0017). `acc` has no `serde_json` dependency: a serde host enables the optional `serde` feature on `acc::Value` (`Serialize`/`Deserialize` under the same JSON-boundary conventions), and `value_to_json_text` renders a value tree as JSON text (ADR-0018).
 - **Struct documents** — schema-driven records: one byte string of ordered regions (`fixed | flags | presence bitmap | optional fixed | root variant segment | variable cells`), cells with no tag, fixed cells with no length, variable cells self-delimiting. An open root half is one variant value.
 - **Records** — a struct array in the variant layer: the field names are written once, then one variant value list per row. Self-describing, no external schema.
 - **Typed collections / Typed records** — a schema-bearing homogeneous container: `[schema value][container kind byte (array or map)][data area]`; `TypedRecords` is the array case over a struct schema. The type descriptor travels in the batch, cells carry no type tag, optional fields use a per-row presence bitmap, nested structs/lists/maps recurse.
@@ -30,14 +30,14 @@ There is no runtime `CollectionSchema` object: a schema is a `Spec` value, or a 
 | API | declared by | schema on the wire | shape |
 |---|---|---|---|
 | `AccTyped` derive | Rust struct fields (`#[derive(AccTyped)]`; closed by default, `#[acc(open)]` for an open root variant segment; options are an `Options` value passed to encode/decode) | out of band (`typed_spec(&opts)`; open schema via `TypedOpenDocument`) | one v10 struct document or nested cell; closed is `T`, open is `(T, Value)`; `encode_typed_bytes[_with]` / `TypedCell::encode_typed_cell` |
-| `TypedRecords` | explicit `Spec` + JSON row objects | inline header: `[schema value][array kind byte 0x01][data area]` | self-describing typed collection (array over a struct schema), encoded with `encode_frame` or `Encode` |
+| `TypedRecords` | explicit `Spec` + `acc::Value` row maps | inline header: `[schema value][array kind byte 0x01][data area]` | self-describing typed collection (array over a struct schema), encoded with `encode_frame` or `Encode` |
 | `Records` | field names + variant-row cells | self-describing variant shape (names once, then variant values) | schema-less homogeneous rows; no `Spec` |
 | `AccWire` derive | Rust types; generated `Encode`/`Decode`/`Fields`/`Schema` | out of band; `vocab_json` exports the descriptor tree | closed declared values (fluxen's action list and `Outflow`) |
 
 `TypedRecords` is the collection entry point:
 
 ```rust
-use acc::{Field, Spec, TypedRecords};
+use acc::{Field, Spec, TypedRecords, Value};
 
 let schema = Spec::structure(vec![
     Field { name: "slot".into(), ty: Spec::Str, optional: false },
@@ -45,12 +45,15 @@ let schema = Spec::structure(vec![
 ]);
 let batch = TypedRecords {
     schema,
-    rows: vec![serde_json::json!({"slot": "a", "price": 3})],
+    rows: vec![Value::Map(vec![
+        ("slot".into(), Value::Str("a".into())),
+        ("price".into(), Value::Uint(3)),
+    ])],
 };
 let bytes = acc::encode_frame(&batch)?; // VERSION + schema + array kind + rows
 ```
 
-`Spec` can be built from literals (`Spec::U32`, `Spec::List`, `Spec::Struct { fields, open }`), from the JSON descriptor (`Spec::from_value`) or from JSON Schema (`Spec::from_json_schema`); the JSON form is interchange/display, not the wire form. The descriptor grammar has its own reference: [docs/schema-descriptor.md](docs/schema-descriptor.md). Rows of `TypedRecords` are JSON objects, not `AccTyped` values; an `AccTyped` type's schema is available through `T::typed_spec(&opts)`, but no adapter turns its values into `TypedRecords` rows. The wire grammar also defines a `map` collection container (`0x02`), while the current Rust API exposes the array case (`TypedRecords`) only. `Records` is the schema-less alternative when columns have no common type or no schema is wanted. The byte layout for both is in [docs/internals/wire-format.md](docs/internals/wire-format.md) §7; the decision is ADR-0014 §4.
+`Spec` can be built from literals (`Spec::U32`, `Spec::List`, `Spec::Struct { fields, open }`), from the JSON descriptor (`Spec::from_value`) or from JSON Schema (`Spec::from_json_schema`); the JSON form is interchange/display, not the wire form. The descriptor grammar has its own reference: [docs/schema-descriptor.md](docs/schema-descriptor.md). Rows of `TypedRecords` are `acc::Value` maps keyed by field name, not `AccTyped` values; an `AccTyped` type's schema is available through `T::typed_spec(&opts)`, but no adapter turns its values into `TypedRecords` rows. The wire grammar also defines a `map` collection container (`0x02`), while the current Rust API exposes the array case (`TypedRecords`) only. `Records` is the schema-less alternative when columns have no common type or no schema is wanted. The byte layout for both is in [docs/internals/wire-format.md](docs/internals/wire-format.md) §7; the decision is ADR-0014 §4.
 
 ## Ideas
 

@@ -6,18 +6,16 @@
 //! variable cells. A typed collection embeds its schema at the header and then the container
 //! kind byte and data area (`TypedRecords` is the array case over a struct schema).
 
-use serde_json::{Map, Number, Value as JsonValue};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::schema_vocab::{SchemaVocab, SchemaVocabs};
 use super::value::Value;
 use super::{
-    Decode, Encode, Error, JSON_SAFE_INT_MAX, MAX_DEPTH, Reader, TAG_SCHEMA, V_MAP, Vocab, VocabId,
-    Vocabs, Writer, decode_map_key, decode_variant, decode_variant_json, encode_map_key,
-    encode_variant, encode_variant_json, encode_variant_map_pairs, json_i64, json_to_variant_value,
-    json_u64, json_u128, map_key_len, parse_json_f64, parse_json_i64, parse_json_u64,
-    parse_json_u128, skip_variant, variant_head_len, variant_json_total_len, variant_total_len,
-    variant_value_to_json, varint_len,
+    Decode, Encode, Error, JSON_SAFE_INT_MAX, MAX_DEPTH, Reader, TAG_SCHEMA, Vocab, VocabId,
+    Vocabs, Writer, decode_map_key, decode_variant, encode_map_key, encode_variant,
+    encode_variant_map_pairs, json_i64, json_to_variant_value, json_u64, json_u128, map_key_len,
+    parse_json_f64, parse_json_i64, parse_json_u64, parse_json_u128, skip_variant,
+    variant_head_len, variant_total_len, variant_value_to_json, varint_len,
 };
 
 pub(crate) const KIND_NULL: u8 = 0;
@@ -104,104 +102,82 @@ impl Spec {
         }
     }
 
-    /// Render the descriptor as a generic JSON value (display/interchange form, not wire).
-    pub fn to_value(&self) -> Result<JsonValue, Error> {
+    /// Render the descriptor as a generic value (display/interchange form, not wire).
+    pub fn to_value(&self) -> Result<Value, Error> {
         self.to_value_at(1)
     }
 
-    fn to_value_at(&self, depth: usize) -> Result<JsonValue, Error> {
+    fn to_value_at(&self, depth: usize) -> Result<Value, Error> {
         if depth > MAX_DEPTH {
             return Err(Error::Value(format!("schema: nesting exceeds {MAX_DEPTH}")));
         }
         Ok(match self {
-            Spec::Null => JsonValue::String("null".into()),
-            Spec::Bool => JsonValue::String("bool".into()),
-            Spec::U8 => JsonValue::String("u8".into()),
-            Spec::U16 => JsonValue::String("u16".into()),
-            Spec::U32 => JsonValue::String("u32".into()),
-            Spec::U64 => JsonValue::String("u64".into()),
-            Spec::I8 => JsonValue::String("i8".into()),
-            Spec::I16 => JsonValue::String("i16".into()),
-            Spec::I32 => JsonValue::String("i32".into()),
-            Spec::I64 => JsonValue::String("i64".into()),
-            Spec::F32 => JsonValue::String("f32".into()),
-            Spec::F64 => JsonValue::String("f64".into()),
-            Spec::FixedBytes(n) => {
-                let mut m = Map::new();
-                m.insert(
-                    "fixed_bytes".into(),
-                    JsonValue::Number(Number::from(*n as u64)),
-                );
-                JsonValue::Object(m)
-            }
-            Spec::Uuid4 => JsonValue::String("uuid4".into()),
-            Spec::Uuid7 => JsonValue::String("uuid7".into()),
-            Spec::Vocab(w) => {
-                let mut m = Map::new();
-                m.insert("vocab".into(), JsonValue::Number(Number::from(*w)));
-                JsonValue::Object(m)
-            }
-            Spec::Quant(p) => {
-                let mut m = Map::new();
-                m.insert("quant".into(), JsonValue::Number(Number::from(*p)));
-                JsonValue::Object(m)
-            }
+            Spec::Null => Value::Str("null".into()),
+            Spec::Bool => Value::Str("bool".into()),
+            Spec::U8 => Value::Str("u8".into()),
+            Spec::U16 => Value::Str("u16".into()),
+            Spec::U32 => Value::Str("u32".into()),
+            Spec::U64 => Value::Str("u64".into()),
+            Spec::I8 => Value::Str("i8".into()),
+            Spec::I16 => Value::Str("i16".into()),
+            Spec::I32 => Value::Str("i32".into()),
+            Spec::I64 => Value::Str("i64".into()),
+            Spec::F32 => Value::Str("f32".into()),
+            Spec::F64 => Value::Str("f64".into()),
+            Spec::FixedBytes(n) => Value::Map(vec![(
+                "fixed_bytes".into(),
+                Value::Uint(*n as u64),
+            )]),
+            Spec::Uuid4 => Value::Str("uuid4".into()),
+            Spec::Uuid7 => Value::Str("uuid7".into()),
+            Spec::Vocab(w) => Value::Map(vec![("vocab".into(), Value::Uint(u64::from(*w)))]),
+            Spec::Quant(p) => Value::Map(vec![("quant".into(), Value::Uint(u64::from(*p)))]),
             Spec::Offset(base) => {
-                let mut m = Map::new();
-                m.insert("offset".into(), JsonValue::Number(Number::from(*base)));
-                JsonValue::Object(m)
+                Value::Map(vec![("offset".into(), Value::Int(*base))])
             }
-            Spec::Vint(w) => {
-                let mut m = Map::new();
-                m.insert("vint".into(), JsonValue::Number(Number::from(*w)));
-                JsonValue::Object(m)
-            }
-            Spec::Str => JsonValue::String("str".into()),
-            Spec::Bytes => JsonValue::String("bytes".into()),
-            Spec::Variant => JsonValue::String("variant".into()),
+            Spec::Vint(w) => Value::Map(vec![("vint".into(), Value::Uint(u64::from(*w)))]),
+            Spec::Str => Value::Str("str".into()),
+            Spec::Bytes => Value::Str("bytes".into()),
+            Spec::Variant => Value::Str("variant".into()),
             Spec::List(inner) => {
-                let mut m = Map::new();
-                m.insert("list".into(), inner.to_value_at(depth + 1)?);
-                JsonValue::Object(m)
+                Value::Map(vec![("list".into(), inner.to_value_at(depth + 1)?)])
             }
             Spec::Map(inner) => {
-                let mut m = Map::new();
-                m.insert("map".into(), inner.to_value_at(depth + 1)?);
-                JsonValue::Object(m)
+                Value::Map(vec![("map".into(), inner.to_value_at(depth + 1)?)])
             }
             Spec::Struct { fields, open } => {
                 validate_struct(fields, *open)?;
                 let mut out = Vec::with_capacity(fields.len());
                 for f in fields {
-                    let mut m = Map::new();
-                    m.insert("name".into(), JsonValue::String(f.name.clone()));
-                    m.insert("type".into(), f.ty.to_value_at(depth + 1)?);
+                    let mut m = vec![
+                        ("name".into(), Value::Str(f.name.clone())),
+                        ("type".into(), f.ty.to_value_at(depth + 1)?),
+                    ];
                     if f.optional {
-                        m.insert("optional".into(), JsonValue::Bool(true));
+                        m.push(("optional".into(), Value::Bool(true)));
                     }
-                    out.push(JsonValue::Object(m));
+                    out.push(Value::Map(m));
                 }
-                let mut root = Map::new();
-                root.insert("struct".into(), JsonValue::Array(out));
+                let mut root = vec![("struct".into(), Value::List(out))];
                 if *open {
-                    root.insert("open".into(), JsonValue::Bool(true));
+                    root.push(("open".into(), Value::Bool(true)));
                 }
-                JsonValue::Object(root)
+                Value::Map(root)
             }
         })
     }
 
-    /// Read a descriptor from the JSON display form.
-    pub fn from_value(v: &JsonValue) -> Result<Spec, Error> {
+    /// Read a descriptor from the generic value form.
+    pub fn from_value(v: &Value) -> Result<Spec, Error> {
         Self::from_value_at(v, 1)
     }
 
-    fn from_value_at(v: &JsonValue, depth: usize) -> Result<Spec, Error> {
+    fn from_value_at(v: &Value, depth: usize) -> Result<Spec, Error> {
         if depth > MAX_DEPTH {
             return Err(Error::Value(format!("schema: nesting exceeds {MAX_DEPTH}")));
         }
         match v {
-            JsonValue::String(s) => match s.as_str() {
+            Value::Str(s) => match s.as_str() {
                 "null" => Ok(Spec::Null),
                 "bool" => Ok(Spec::Bool),
                 "u8" => Ok(Spec::U8),
@@ -224,16 +200,19 @@ impl Spec {
                 "variant" | "dyn" => Ok(Spec::Variant),
                 other => Err(Error::Value(format!("schema: unknown type {other:?}"))),
             },
-            JsonValue::Object(map) => {
-                let open = match map.get("open") {
+            Value::Map(pairs) => {
+                let open = match value_get(pairs, "open") {
                     None => false,
-                    Some(JsonValue::Bool(b)) => *b,
+                    Some(Value::Bool(b)) => *b,
                     Some(_) => {
                         return Err(Error::Value("schema: \"open\" must be a boolean".into()));
                     }
                 };
-                let structural: Vec<(&String, &JsonValue)> =
-                    map.iter().filter(|(k, _)| k.as_str() != "open").collect();
+                let structural: Vec<(&str, &Value)> = pairs
+                    .iter()
+                    .filter(|(k, _)| k.as_str() != "open")
+                    .map(|(k, v)| (k.as_str(), v))
+                    .collect();
                 if structural.len() != 1 {
                     return Err(Error::Value(
                         "schema: a compound descriptor names exactly one kind".into(),
@@ -242,7 +221,7 @@ impl Spec {
                 let Some((kind, body)) = structural.first().copied() else {
                     return Err(Error::Value("schema: empty descriptor".into()));
                 };
-                match kind.as_str() {
+                match kind {
                     "list" => Ok(Spec::List(Box::new(Spec::from_value_at(body, depth + 1)?))),
                     "map" => Ok(Spec::Map(Box::new(Spec::from_value_at(body, depth + 1)?))),
                     "fixed_bytes" | "bytes" => {
@@ -260,7 +239,7 @@ impl Spec {
                         let n = u8::try_from(n).map_err(|_| {
                             Error::Value(format!("schema: \"{kind}\" parameter overflows u8"))
                         })?;
-                        match kind.as_str() {
+                        match kind {
                             "vocab" => Ok(Spec::Vocab(n)),
                             "quant" => Ok(Spec::Quant(n)),
                             _ => Ok(Spec::Vint(n)),
@@ -273,12 +252,12 @@ impl Spec {
                         Ok(Spec::Offset(base))
                     }
                     "struct" => {
-                        let arr = body.as_array().ok_or_else(|| {
+                        let arr = body.as_list().ok_or_else(|| {
                             Error::Value("schema: \"struct\" must be an array of fields".into())
                         })?;
                         let mut fields = Vec::with_capacity(arr.len());
                         for item in arr {
-                            let obj = item.as_object().ok_or_else(|| {
+                            let obj = item.as_map().ok_or_else(|| {
                                 Error::Value("schema: a struct field must be an object".into())
                             })?;
                             let mut name = None;
@@ -331,6 +310,10 @@ impl Spec {
             )),
         }
     }
+}
+
+fn value_get<'a>(pairs: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+    pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }
 
 pub(crate) fn check_fields(fields: &[Field]) -> Result<(), Error> {
@@ -1716,7 +1699,7 @@ fn format_uuid_text(bytes: &[u8]) -> Result<String, Error> {
     ))
 }
 
-fn parse_typed_bytes(v: &JsonValue, kind: &str) -> Result<Vec<u8>, Error> {
+fn parse_typed_bytes(v: &Value, kind: &str) -> Result<Vec<u8>, Error> {
     let s = v
         .as_str()
         .ok_or_else(|| Error::Value(format!("expected a {kind}:<base64> string")))?;
@@ -1826,7 +1809,7 @@ fn parse_decimal_scaled(text: &str, p: u8) -> Result<i64, Error> {
         .map_err(|_| Error::Value(format!("decimal number out of i64 range {text:?}")))
 }
 
-fn quant_to_json(scaled: i64, p: u8) -> JsonValue {
+fn quant_to_json(scaled: i64, p: u8) -> Value {
     if p == 0 {
         return json_i64(scaled);
     }
@@ -1838,32 +1821,33 @@ fn quant_to_json(scaled: i64, p: u8) -> JsonValue {
             return json_i64(i);
         }
         if let Ok(f) = dec.parse::<f64>()
-            && let Some(num) = Number::from_f64(f)
-            && parse_decimal_scaled(&num.to_string(), p).ok() == Some(scaled)
+            && f.is_finite()
+            && parse_decimal_scaled(&super::json_text::format_f64(f), p).ok() == Some(scaled)
         {
-            return JsonValue::Number(num);
+            return Value::Float(f);
         }
     }
-    JsonValue::String(dec)
+    Value::Str(dec)
 }
 
-fn parse_quant_json(v: &JsonValue, p: u8) -> Result<i64, Error> {
+fn parse_quant_json(v: &Value, p: u8) -> Result<i64, Error> {
     let text = match v {
-        JsonValue::Number(n) => n.to_string(),
-        JsonValue::String(s) => s.clone(),
+        Value::Int(_) | Value::Uint(_) | Value::Float(_) => super::number_text(v)
+            .ok_or_else(|| Error::Value("expected a number".into()))?,
+        Value::Str(s) => s.clone(),
         _ => return Err(Error::Value("expected a number".into())),
     };
     parse_decimal_scaled(&text, p)
 }
 
-pub(crate) fn json_to_native_spec(spec: &Spec, v: &JsonValue) -> Result<Value, Error> {
+pub(crate) fn json_to_native_spec(spec: &Spec, v: &Value) -> Result<Value, Error> {
     Ok(match spec {
         Spec::Null => match v {
-            JsonValue::Null => Value::Null,
+            Value::Null => Value::Null,
             _ => return Err(Error::Value("expected null".into())),
         },
         Spec::Bool => match v {
-            JsonValue::Bool(b) => Value::Bool(*b),
+            Value::Bool(b) => Value::Bool(*b),
             _ => return Err(Error::Value("expected bool".into())),
         },
         Spec::U8 | Spec::U16 | Spec::U32 | Spec::U64 | Spec::Vint(_) => {
@@ -1883,18 +1867,18 @@ pub(crate) fn json_to_native_spec(spec: &Spec, v: &JsonValue) -> Result<Value, E
         Spec::Quant(p) => Value::Int(parse_quant_json(v, *p)?),
         Spec::F32 | Spec::F64 => Value::Float(parse_json_f64(v)?),
         Spec::Str => match v {
-            JsonValue::String(s) => Value::Str(s.clone()),
+            Value::Str(s) => Value::Str(s.clone()),
             _ => return Err(Error::Value("expected a string".into())),
         },
         Spec::Bytes => Value::Bytes(parse_typed_bytes(v, "bytes")?),
         Spec::FixedBytes(_) => Value::Bytes(parse_typed_bytes(v, "fixed_bytes")?),
         Spec::Uuid4 | Spec::Uuid7 => match v {
-            JsonValue::String(s) => Value::Bytes(parse_uuid_text(s)?),
+            Value::Str(s) => Value::Bytes(parse_uuid_text(s)?),
             _ => return Err(Error::Value("expected a uuid string".into())),
         },
         Spec::Variant => json_to_variant_value(v)?,
         Spec::List(inner) => match v {
-            JsonValue::Array(items) => {
+            Value::List(items) => {
                 let mut out = Vec::with_capacity(items.len());
                 for item in items {
                     out.push(json_to_native_spec(inner, item)?);
@@ -1904,39 +1888,39 @@ pub(crate) fn json_to_native_spec(spec: &Spec, v: &JsonValue) -> Result<Value, E
             _ => return Err(Error::Value("expected an array".into())),
         },
         Spec::Map(inner) => match v {
-            JsonValue::Object(map) => {
-                let mut pairs = Vec::with_capacity(map.len());
-                for (k, val) in map {
-                    pairs.push((k.clone(), json_to_native_spec(inner, val)?));
+            Value::Map(pairs) => {
+                let mut out = Vec::with_capacity(pairs.len());
+                for (k, val) in pairs {
+                    out.push((k.clone(), json_to_native_spec(inner, val)?));
                 }
-                Value::Map(pairs)
+                Value::Map(out)
             }
             _ => return Err(Error::Value("expected an object".into())),
         },
         Spec::Struct { fields, open } => match v {
-            JsonValue::Object(map) => {
-                let mut pairs = Vec::with_capacity(map.len());
-                for (k, val) in map {
+            Value::Map(pairs) => {
+                let mut out = Vec::with_capacity(pairs.len());
+                for (k, val) in pairs {
                     if let Some(f) = fields.iter().find(|f| f.name == *k) {
-                        pairs.push((k.clone(), json_to_native_spec(&f.ty, val)?));
+                        out.push((k.clone(), json_to_native_spec(&f.ty, val)?));
                     } else if *open {
-                        pairs.push((k.clone(), json_to_variant_value(val)?));
+                        out.push((k.clone(), json_to_variant_value(val)?));
                     } else {
                         return Err(Error::Value(format!("unknown field {k:?}")));
                     }
                 }
-                Value::Map(pairs)
+                Value::Map(out)
             }
             _ => return Err(Error::Value("expected an object for a struct".into())),
         },
     })
 }
 
-pub(crate) fn native_to_json_spec(spec: &Spec, v: &Value) -> Result<JsonValue, Error> {
+pub(crate) fn native_to_json_spec(spec: &Spec, v: &Value) -> Result<Value, Error> {
     Ok(match spec {
-        Spec::Null => JsonValue::Null,
+        Spec::Null => Value::Null,
         Spec::Bool => match v {
-            Value::Bool(b) => JsonValue::Bool(*b),
+            Value::Bool(b) => Value::Bool(*b),
             _ => return Err(native_type_error("bool", v)),
         },
         Spec::U8 | Spec::U16 | Spec::U32 | Spec::U64 | Spec::Vint(_) => match v {
@@ -1966,27 +1950,28 @@ pub(crate) fn native_to_json_spec(spec: &Spec, v: &Value) -> Result<JsonValue, E
             _ => return Err(native_type_error("quant (scaled i64)", v)),
         },
         Spec::F32 | Spec::F64 => match v {
-            Value::Float(f) => Number::from_f64(*f)
-                .map(JsonValue::Number)
-                .ok_or_else(|| Error::Value("non-finite float".into()))?,
+            Value::Float(f) => {
+                if !f.is_finite() {
+                    return Err(Error::Value("non-finite float".into()));
+                }
+                Value::Float(*f)
+            }
             _ => return Err(native_type_error("number", v)),
         },
         Spec::Str => match v {
-            Value::Str(s) => JsonValue::String(s.clone()),
+            Value::Str(s) => Value::Str(s.clone()),
             _ => return Err(native_type_error("string", v)),
         },
         Spec::Bytes => match v {
-            Value::Bytes(b) => JsonValue::String(format!("bytes:{}", super::base64_encode(b))),
+            Value::Bytes(b) => Value::Str(format!("bytes:{}", super::base64_encode(b))),
             _ => return Err(native_type_error("bytes", v)),
         },
         Spec::FixedBytes(_) => match v {
-            Value::Bytes(b) => {
-                JsonValue::String(format!("fixed_bytes:{}", super::base64_encode(b)))
-            }
+            Value::Bytes(b) => Value::Str(format!("fixed_bytes:{}", super::base64_encode(b))),
             _ => return Err(native_type_error("bytes", v)),
         },
         Spec::Uuid4 | Spec::Uuid7 => match v {
-            Value::Bytes(b) => JsonValue::String(format_uuid_text(b)?),
+            Value::Bytes(b) => Value::Str(format_uuid_text(b)?),
             _ => return Err(native_type_error("uuid bytes", v)),
         },
         Spec::Variant => variant_value_to_json(v)?,
@@ -1996,33 +1981,35 @@ pub(crate) fn native_to_json_spec(spec: &Spec, v: &Value) -> Result<JsonValue, E
                 for item in items {
                     out.push(native_to_json_spec(inner, item)?);
                 }
-                JsonValue::Array(out)
+                Value::List(out)
             }
             _ => return Err(native_type_error("array", v)),
         },
         Spec::Map(inner) => match v {
             Value::Map(pairs) => {
-                let mut map = Map::new();
+                let mut out = Vec::with_capacity(pairs.len());
                 for (k, val) in pairs {
-                    map.insert(k.clone(), native_to_json_spec(inner, val)?);
+                    out.push((k.clone(), native_to_json_spec(inner, val)?));
                 }
-                JsonValue::Object(map)
+                check_unique_pairs_with(&out, "duplicate map key")?;
+                Value::Map(out)
             }
             _ => return Err(native_type_error("object", v)),
         },
         Spec::Struct { fields, open } => match v {
             Value::Map(pairs) => {
-                let mut map = Map::new();
+                let mut out = Vec::with_capacity(pairs.len());
                 for (k, val) in pairs {
                     if let Some(f) = fields.iter().find(|f| f.name == *k) {
-                        map.insert(k.clone(), native_to_json_spec(&f.ty, val)?);
+                        out.push((k.clone(), native_to_json_spec(&f.ty, val)?));
                     } else if *open {
-                        map.insert(k.clone(), variant_value_to_json(val)?);
+                        out.push((k.clone(), variant_value_to_json(val)?));
                     } else {
                         return Err(Error::Value(format!("unknown field {k:?}")));
                     }
                 }
-                JsonValue::Object(map)
+                check_unique_pairs_with(&out, "duplicate field")?;
+                Value::Map(out)
             }
             _ => return Err(native_type_error("object", v)),
         },
@@ -2087,636 +2074,16 @@ pub fn decode_value_with_spec(
 
 pub(crate) fn encode_json_fixed_cell(
     spec: &Spec,
-    value: &JsonValue,
+    value: &Value,
     w: &mut Writer,
 ) -> Result<(), Error> {
     let native = json_to_native_spec(spec, value)?;
     encode_fixed_cell(spec, &native, w)
 }
 
-pub(crate) fn decode_json_fixed_cell(spec: &Spec, r: &mut Reader<'_>) -> Result<JsonValue, Error> {
+pub(crate) fn decode_json_fixed_cell(spec: &Spec, r: &mut Reader<'_>) -> Result<Value, Error> {
     let native = decode_fixed_cell(spec, r)?;
     native_to_json_spec(spec, &native)
-}
-
-struct JsonDocPlan<'a> {
-    values: Vec<Option<&'a JsonValue>>,
-    shape: DocumentShape,
-}
-
-fn prepare_json_doc<'a>(
-    fields: &[Field],
-    open: bool,
-    obj: &'a Map<String, JsonValue>,
-) -> Result<JsonDocPlan<'a>, Error> {
-    for k in obj.keys() {
-        if !open && !fields.iter().any(|f| f.name == *k) {
-            return Err(Error::Value(format!("unknown field {k:?}")));
-        }
-    }
-    let mut values: Vec<Option<&'a JsonValue>> = Vec::with_capacity(fields.len());
-    for f in fields {
-        let v = obj.get(&f.name);
-        if v.is_none() && !f.optional {
-            return Err(Error::Value(format!("missing required field {:?}", f.name)));
-        }
-        values.push(v);
-    }
-    let optional_count = fields.iter().filter(|f| f.optional).count();
-    let mut present_bits = 0u64;
-    let mut opt_bit = 0usize;
-    for (i, f) in fields.iter().enumerate() {
-        if f.optional {
-            if values[i].is_some() {
-                present_bits |= 1u64 << opt_bit;
-            }
-            opt_bit += 1;
-        }
-    }
-    let has_optional_present = present_bits != 0;
-    let mut has_variable = false;
-    let mut opt_bit = 0usize;
-    for (i, f) in fields.iter().enumerate() {
-        let present = if f.optional {
-            let p = (present_bits & (1u64 << opt_bit)) != 0;
-            opt_bit += 1;
-            p
-        } else {
-            values[i].is_some()
-        };
-        if present && is_variable(&f.ty) {
-            has_variable = true;
-            break;
-        }
-    }
-    let open_present = open && obj.keys().any(|k| !fields.iter().any(|f| f.name == *k));
-    let flexible = optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
-    Ok(JsonDocPlan {
-        values,
-        shape: DocumentShape {
-            optional_count,
-            present_bits,
-            has_optional_present,
-            has_variable,
-            open_present,
-            flexible,
-        },
-    })
-}
-
-fn json_doc_payload_len_with_plan(
-    fields: &[Field],
-    _open: bool,
-    obj: &Map<String, JsonValue>,
-    plan: &JsonDocPlan<'_>,
-    depth: usize,
-    vocab: Option<&Vocab>,
-) -> Result<usize, Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "document: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    let shape = &plan.shape;
-    let mut len = 0usize;
-    for f in fields {
-        if !f.optional
-            && let Some(width) = fixed_width(&f.ty)
-        {
-            len += width;
-        }
-    }
-    if !shape.flexible {
-        return Ok(len);
-    }
-    len += 1;
-    if shape.has_optional_present {
-        len += shape.optional_count.div_ceil(8);
-    }
-    let mut opt_bit = 0usize;
-    for f in fields {
-        if f.optional {
-            let bit = opt_bit;
-            opt_bit += 1;
-            if (shape.present_bits & (1u64 << bit)) != 0
-                && !is_variable(&f.ty)
-                && let Some(width) = fixed_width(&f.ty)
-            {
-                len += width;
-            }
-        }
-    }
-    if shape.open_present {
-        let mut open_len = 0usize;
-        for (k, v) in obj
-            .iter()
-            .filter(|(k, _)| !fields.iter().any(|f| f.name == **k))
-        {
-            open_len += map_key_len(k, vocab);
-            open_len += variant_json_total_len(v, depth + 1, vocab)?;
-        }
-        len += variant_head_len(open_len) + open_len;
-    }
-    let mut opt_bit = 0usize;
-    for (i, f) in fields.iter().enumerate() {
-        let present = if f.optional {
-            let p = (shape.present_bits & (1u64 << opt_bit)) != 0;
-            opt_bit += 1;
-            p
-        } else {
-            true
-        };
-        if present && is_variable(&f.ty) {
-            let v = plan.values[i]
-                .ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
-            len += json_cell_len(&f.ty, v, depth + 1, vocab)?;
-        }
-    }
-    Ok(len)
-}
-
-fn encode_json_doc_with_plan(
-    fields: &[Field],
-    _open: bool,
-    obj: &Map<String, JsonValue>,
-    plan: &JsonDocPlan<'_>,
-    w: &mut Writer,
-    depth: usize,
-    vocab: Option<&Vocab>,
-) -> Result<(), Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "document: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    let shape = &plan.shape;
-    for (i, f) in fields.iter().enumerate() {
-        if !f.optional && fixed_width(&f.ty).is_some() {
-            let v = plan.values[i]
-                .ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
-            encode_json_fixed_cell(&f.ty, v, w)?;
-        }
-    }
-    if !shape.flexible {
-        return Ok(());
-    }
-    let flags = u8::from(shape.has_optional_present)
-        | (u8::from(shape.has_variable) << 1)
-        | (u8::from(shape.open_present) << 2);
-    w.put_u8(flags);
-    if shape.has_optional_present {
-        super::write_bits(w, shape.present_bits, shape.optional_count);
-    }
-    let mut opt_bit = 0usize;
-    for (i, f) in fields.iter().enumerate() {
-        if f.optional {
-            let bit = opt_bit;
-            opt_bit += 1;
-            if is_variable(&f.ty) || (shape.present_bits & (1u64 << bit)) == 0 {
-                continue;
-            }
-            let v = plan.values[i]
-                .ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
-            encode_json_fixed_cell(&f.ty, v, w)?;
-        }
-    }
-    if shape.open_present {
-        let mut open_len = 0usize;
-        for (k, v) in obj
-            .iter()
-            .filter(|(k, _)| !fields.iter().any(|f| f.name == **k))
-        {
-            open_len += map_key_len(k, vocab);
-            open_len += variant_json_total_len(v, depth + 1, vocab)?;
-        }
-        w.put_variant_head(V_MAP, open_len);
-        for (k, v) in obj
-            .iter()
-            .filter(|(k, _)| !fields.iter().any(|f| f.name == **k))
-        {
-            encode_map_key(k, w, vocab);
-            encode_variant_json(v, w, depth + 1, vocab)?;
-        }
-    }
-    let mut opt_bit = 0usize;
-    for (i, f) in fields.iter().enumerate() {
-        let present = if f.optional {
-            let p = (shape.present_bits & (1u64 << opt_bit)) != 0;
-            opt_bit += 1;
-            p
-        } else {
-            true
-        };
-        if !present || !is_variable(&f.ty) {
-            continue;
-        }
-        let v =
-            plan.values[i].ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
-        encode_json_cell(&f.ty, v, w, depth + 1, vocab)?;
-    }
-    Ok(())
-}
-
-fn encode_json_doc(
-    fields: &[Field],
-    open: bool,
-    obj: &Map<String, JsonValue>,
-    w: &mut Writer,
-    depth: usize,
-    vocab: Option<&Vocab>,
-) -> Result<(), Error> {
-    let plan = prepare_json_doc(fields, open, obj)?;
-    encode_json_doc_with_plan(fields, open, obj, &plan, w, depth, vocab)
-}
-
-fn decode_json_doc(
-    fields: &[Field],
-    open: bool,
-    r: &mut Reader<'_>,
-    depth: usize,
-    vocab: Option<&Vocab>,
-) -> Result<JsonValue, Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!(
-            "document: nesting exceeds {MAX_DEPTH}"
-        )));
-    }
-    let optional_count = fields.iter().filter(|f| f.optional).count();
-    let flexible = optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
-    let mut values: Vec<Option<JsonValue>> = vec![None; fields.len()];
-    for (i, f) in fields.iter().enumerate() {
-        if !f.optional && fixed_width(&f.ty).is_some() {
-            values[i] = Some(decode_json_fixed_cell(&f.ty, r)?);
-        }
-    }
-    let mut open_pairs = Map::new();
-    if flexible {
-        let flags = r.get_u8()?;
-        if flags & 0b1111_1000 != 0 {
-            return Err(Error::Value(format!(
-                "document: flags byte has reserved bits set ({flags:#04x})"
-            )));
-        }
-        let bit0 = flags & 0b0000_0001 != 0;
-        let bit1 = flags & 0b0000_0010 != 0;
-        let bit2 = flags & 0b0000_0100 != 0;
-        if bit2 && !open {
-            return Err(Error::Value(
-                "document: root variant segment present but the schema has no open half".into(),
-            ));
-        }
-        let present_bits = if bit0 {
-            if optional_count == 0 {
-                return Err(Error::Value(
-                    "document: flags bit 0 set but the schema has no optional fields".into(),
-                ));
-            }
-            let bits = super::read_bits(r, optional_count)?;
-            if optional_count < 64 && (bits >> optional_count) != 0 {
-                return Err(Error::Value(
-                    "document: presence bitmap has bits set above the optional field count".into(),
-                ));
-            }
-            bits
-        } else {
-            0
-        };
-        let mut opt_bit = 0usize;
-        for (i, f) in fields.iter().enumerate() {
-            if f.optional {
-                let present = (present_bits & (1u64 << opt_bit)) != 0;
-                opt_bit += 1;
-                if present && fixed_width(&f.ty).is_some() {
-                    values[i] = Some(decode_json_fixed_cell(&f.ty, r)?);
-                }
-            }
-        }
-        if bit2 {
-            let v = decode_variant_json(r, depth + 1, vocab)?;
-            match v {
-                JsonValue::Null => {}
-                JsonValue::Object(map) => open_pairs = map,
-                _ => {
-                    return Err(Error::Value(
-                        "document: root variant segment must be a variant map or null".into(),
-                    ));
-                }
-            }
-        }
-        let mut expected_variable = false;
-        let mut opt_bit = 0usize;
-        for (i, f) in fields.iter().enumerate() {
-            let present = if f.optional {
-                let p = (present_bits & (1u64 << opt_bit)) != 0;
-                opt_bit += 1;
-                p
-            } else {
-                true
-            };
-            if is_variable(&f.ty) && present {
-                expected_variable = true;
-                values[i] = Some(decode_json_cell(&f.ty, r, depth + 1, vocab)?);
-            }
-        }
-        if bit1 != expected_variable {
-            return Err(Error::Value(
-                "document: flags bit 1 disagrees with the present variable fields".into(),
-            ));
-        }
-    }
-    let mut out = Map::new();
-    for (i, f) in fields.iter().enumerate() {
-        if let Some(v) = values[i].take() {
-            out.insert(f.name.clone(), v);
-        }
-    }
-    for (k, v) in open_pairs {
-        if out.insert(k, v).is_some() {
-            return Err(Error::Value("duplicate open field".into()));
-        }
-    }
-    Ok(JsonValue::Object(out))
-}
-
-fn json_cell_len(
-    spec: &Spec,
-    value: &JsonValue,
-    depth: usize,
-    vocab: Option<&Vocab>,
-) -> Result<usize, Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!("nesting exceeds {MAX_DEPTH}")));
-    }
-    if let Some(width) = fixed_width(spec) {
-        return Ok(width);
-    }
-    let payload_len = match spec {
-        Spec::Str => match value {
-            JsonValue::String(s) => s.len(),
-            _ => return Err(Error::Value("expected a string".into())),
-        },
-        Spec::Bytes => parse_typed_bytes(value, "bytes")?.len(),
-        Spec::Vint(width) => {
-            let u = parse_json_u64(value)?;
-            let bits = (*width as u32) * 8;
-            if bits < 64 && u >= (1u64 << bits) {
-                return Err(Error::Value(format!("vint<{width}> out of range")));
-            }
-            return Ok(varint_len(u));
-        }
-        Spec::List(inner) => match value {
-            JsonValue::Array(items) => {
-                if let Some(width) = fixed_width(inner) {
-                    if width == 0 {
-                        return Err(Error::Value(
-                            "list<null> has no per-element width to count elements".into(),
-                        ));
-                    }
-                    items.len() * width
-                } else {
-                    let mut p = 0usize;
-                    for item in items {
-                        p += json_cell_len(inner, item, depth + 1, vocab)?;
-                    }
-                    p
-                }
-            }
-            _ => return Err(Error::Value("expected an array".into())),
-        },
-        Spec::Map(inner) => match value {
-            JsonValue::Object(map) => {
-                let mut p = 0usize;
-                for (k, v) in map {
-                    p += map_key_len(k, vocab);
-                    p += json_cell_len(inner, v, depth + 1, vocab)?;
-                }
-                p
-            }
-            _ => return Err(Error::Value("expected an object".into())),
-        },
-        Spec::Struct { fields, open } => match value {
-            JsonValue::Object(obj) => {
-                let plan = prepare_json_doc(fields, *open, obj)?;
-                let n =
-                    json_doc_payload_len_with_plan(fields, *open, obj, &plan, depth + 1, vocab)?;
-                return Ok(varint_len(n as u64) + n);
-            }
-            _ => return Err(Error::Value("expected an object for a struct".into())),
-        },
-        Spec::Variant => return variant_json_total_len(value, depth, vocab),
-        _ => return Err(Error::Value("schema: not a variable-width kind".into())),
-    };
-    Ok(varint_len(payload_len as u64) + payload_len)
-}
-
-fn encode_json_cell(
-    spec: &Spec,
-    value: &JsonValue,
-    w: &mut Writer,
-    depth: usize,
-    vocab: Option<&Vocab>,
-) -> Result<(), Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!("nesting exceeds {MAX_DEPTH}")));
-    }
-    if fixed_width(spec).is_some() {
-        return encode_json_fixed_cell(spec, value, w);
-    }
-    match spec {
-        Spec::Str => match value {
-            JsonValue::String(s) => {
-                w.put_usize(s.len());
-                w.put_raw(s.as_bytes());
-                Ok(())
-            }
-            _ => Err(Error::Value("expected a string".into())),
-        },
-        Spec::Bytes => {
-            let bytes = parse_typed_bytes(value, "bytes")?;
-            w.put_usize(bytes.len());
-            w.put_raw(&bytes);
-            Ok(())
-        }
-        Spec::Vint(width) => {
-            let u = parse_json_u64(value)?;
-            let bits = (*width as u32) * 8;
-            if bits < 64 && u >= (1u64 << bits) {
-                return Err(Error::Value(format!("vint<{width}> out of range")));
-            }
-            w.put_varint(u);
-            Ok(())
-        }
-        Spec::List(inner) => match value {
-            JsonValue::Array(items) => {
-                let payload_len = if let Some(width) = fixed_width(inner) {
-                    if width == 0 {
-                        return Err(Error::Value(
-                            "list<null> has no per-element width to count elements".into(),
-                        ));
-                    }
-                    items.len() * width
-                } else {
-                    let mut p = 0usize;
-                    for item in items {
-                        p += json_cell_len(inner, item, depth + 1, vocab)?;
-                    }
-                    p
-                };
-                w.put_usize(payload_len);
-                if fixed_width(inner).is_some() {
-                    for item in items {
-                        encode_json_fixed_cell(inner, item, w)?;
-                    }
-                } else {
-                    for item in items {
-                        encode_json_cell(inner, item, w, depth + 1, vocab)?;
-                    }
-                }
-                Ok(())
-            }
-            _ => Err(Error::Value("expected an array".into())),
-        },
-        Spec::Map(inner) => match value {
-            JsonValue::Object(map) => {
-                let mut payload_len = 0usize;
-                for (k, v) in map {
-                    payload_len += map_key_len(k, vocab);
-                    payload_len += json_cell_len(inner, v, depth + 1, vocab)?;
-                }
-                w.put_usize(payload_len);
-                for (k, v) in map {
-                    encode_map_key(k, w, vocab);
-                    encode_json_cell(inner, v, w, depth + 1, vocab)?;
-                }
-                Ok(())
-            }
-            _ => Err(Error::Value("expected an object".into())),
-        },
-        Spec::Struct { fields, open } => match value {
-            JsonValue::Object(obj) => {
-                let plan = prepare_json_doc(fields, *open, obj)?;
-                let doc_len =
-                    json_doc_payload_len_with_plan(fields, *open, obj, &plan, depth + 1, vocab)?;
-                w.put_usize(doc_len);
-                encode_json_doc_with_plan(fields, *open, obj, &plan, w, depth + 1, vocab)
-            }
-            _ => Err(Error::Value("expected an object for a struct".into())),
-        },
-        Spec::Variant => encode_variant_json(value, w, depth, vocab),
-        _ => Err(Error::Value("schema: not a variable-width kind".into())),
-    }
-}
-
-fn decode_json_cell(
-    spec: &Spec,
-    r: &mut Reader<'_>,
-    depth: usize,
-    vocab: Option<&Vocab>,
-) -> Result<JsonValue, Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Value(format!("nesting exceeds {MAX_DEPTH}")));
-    }
-    if fixed_width(spec).is_some() {
-        return decode_json_fixed_cell(spec, r);
-    }
-    match spec {
-        Spec::Str => Ok(JsonValue::String(r.get_str()?)),
-        Spec::Bytes => {
-            let n = r.get_usize()?;
-            let bytes = r.get_slice(n)?;
-            Ok(JsonValue::String(format!(
-                "bytes:{}",
-                super::base64_encode(bytes)
-            )))
-        }
-        Spec::Vint(width) => {
-            let u = r.get_varint()?;
-            let bits = (*width as u32) * 8;
-            if bits < 64 && u >= (1u64 << bits) {
-                return Err(Error::Value(format!("vint<{width}> out of range")));
-            }
-            Ok(json_u64(u))
-        }
-        Spec::List(inner) => {
-            let len = r.get_usize()?;
-            let payload = r.get_slice(len)?;
-            let mut pr = Reader::new(payload);
-            let mut items = Vec::new();
-            if fixed_width(inner).is_some() {
-                while pr.remaining() > 0 {
-                    items.push(decode_json_fixed_cell(inner, &mut pr)?);
-                }
-            } else {
-                while pr.remaining() > 0 {
-                    items.push(decode_json_cell(inner, &mut pr, depth + 1, vocab)?);
-                }
-            }
-            pr.finish()?;
-            Ok(JsonValue::Array(items))
-        }
-        Spec::Map(inner) => {
-            let len = r.get_usize()?;
-            let payload = r.get_slice(len)?;
-            let mut pr = Reader::new(payload);
-            let mut map = Map::new();
-            while pr.remaining() > 0 {
-                let key = decode_map_key(&mut pr, vocab)?;
-                if map.contains_key(&key) {
-                    return Err(Error::Value(format!("duplicate map key {key:?}")));
-                }
-                let val = decode_json_cell(inner, &mut pr, depth + 1, vocab)?;
-                map.insert(key, val);
-            }
-            pr.finish()?;
-            Ok(JsonValue::Object(map))
-        }
-        Spec::Struct { fields, open } => {
-            let len = r.get_usize()?;
-            let payload = r.get_slice(len)?;
-            let mut pr = Reader::new(payload);
-            let value = decode_json_doc(fields, *open, &mut pr, depth + 1, vocab)?;
-            pr.finish()?;
-            Ok(value)
-        }
-        Spec::Variant => decode_variant_json(r, depth, vocab),
-        _ => Err(Error::Value("schema: not a variable-width kind".into())),
-    }
-}
-
-/// Encode one value from its JSON interchange form against a caller-supplied schema.
-pub fn encode_with_spec(
-    spec: &Spec,
-    value: &JsonValue,
-    vocab: Option<&Vocab>,
-) -> Result<Vec<u8>, Error> {
-    validate_spec(spec)?;
-    let mut w = Writer::new();
-    match spec {
-        Spec::Struct { fields, open } => match value {
-            JsonValue::Object(obj) => encode_json_doc(fields, *open, obj, &mut w, 1, vocab)?,
-            _ => return Err(Error::Value("expected an object for a struct".into())),
-        },
-        Spec::Variant => encode_variant_json(value, &mut w, 1, vocab)?,
-        _ => encode_json_cell(spec, value, &mut w, 1, vocab)?,
-    }
-    Ok(w.into_vec())
-}
-
-/// Decode one value against a caller-supplied schema into its JSON interchange form.
-pub fn decode_with_spec(
-    spec: &Spec,
-    bytes: &[u8],
-    vocab: Option<&Vocab>,
-) -> Result<JsonValue, Error> {
-    validate_spec(spec)?;
-    let mut r = Reader::new(bytes);
-    let value = match spec {
-        Spec::Struct { fields, open } => decode_json_doc(fields, *open, &mut r, 1, vocab)?,
-        Spec::Variant => decode_variant_json(&mut r, 1, vocab)?,
-        _ => decode_json_cell(spec, &mut r, 1, vocab)?,
-    };
-    r.finish()?;
-    Ok(value)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2724,11 +2091,11 @@ pub fn decode_with_spec(
 // ---------------------------------------------------------------------------------------------
 
 /// A record batch whose schema travels in its header: a typed `array` collection over a
-/// `struct` schema. Each row is a JSON object keyed by the top-level struct's field names.
+/// `struct` schema. Each row is a value map keyed by the top-level struct's field names.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypedRecords {
     pub schema: Spec,
-    pub rows: Vec<JsonValue>,
+    pub rows: Vec<Value>,
 }
 
 fn top_fields(schema: &Spec) -> Result<(&[Field], bool), Error> {
@@ -2751,12 +2118,14 @@ impl TypedRecords {
         schema_writer(w)?;
         w.put_u8(CONTAINER_ARRAY);
         let mut elements = Writer::new();
+        // One struct cell per row: `list<schema>` lays out each element as a length-prefixed
+        // struct document, so the batch stays self-delimiting without a row table.
         let row_spec = Spec::Struct {
             fields: fields.to_vec(),
             open,
         };
         for row in &self.rows {
-            encode_json_cell(&row_spec, row, &mut elements, 1, vocab)?;
+            encode_cell(&row_spec, row, &mut elements, 1, vocab)?;
         }
         w.put_usize(elements.as_slice().len());
         w.put_raw(elements.as_slice());
@@ -2785,7 +2154,7 @@ impl TypedRecords {
         };
         let mut rows = Vec::new();
         while pr.remaining() > 0 {
-            rows.push(decode_json_cell(&row_spec, &mut pr, 1, vocab)?);
+            rows.push(decode_cell(&row_spec, &mut pr, 1, vocab)?);
         }
         pr.finish()?;
         Ok(TypedRecords { schema, rows })

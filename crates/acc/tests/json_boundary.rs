@@ -8,7 +8,7 @@
     clippy::panic_in_result_fn
 )]
 
-use acc::{Field, Spec, decode_with_spec, encode_with_spec};
+use acc::{Field, Spec, decode_json_with_spec, encode_json_with_spec};
 use serde_json::{Value, json};
 
 fn field(name: &str, ty: Spec) -> Field {
@@ -27,8 +27,10 @@ fn st(fields: Vec<Field>) -> Spec {
 }
 
 fn round_trip(spec: &Spec, value: Value) -> Value {
-    let bytes = encode_with_spec(spec, &value, None).expect("json encode");
-    decode_with_spec(spec, &bytes, None).expect("json decode")
+    let text = serde_json::to_string(&value).expect("json text");
+    let bytes = encode_json_with_spec(spec, text.as_str(), None).expect("json encode");
+    let out = decode_json_with_spec(spec, &bytes, None).expect("json decode");
+    serde_json::from_str(&out).expect("json decode text")
 }
 
 #[test]

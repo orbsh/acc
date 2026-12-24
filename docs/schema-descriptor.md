@@ -2,7 +2,7 @@
 
 > **Languages:** English (primary) · [中文](schema-descriptor.zh-CN.md)
 
-`Spec` has a JSON-shaped descriptor form: `Spec::to_value()` renders a `Spec` as a JSON value and `Spec::from_value(&Value)` reads it back. This is a display and interchange form, not the wire schema and not JSON Schema. The wire schema is a first-class acc value (`TAG_SCHEMA` tag 0 plus the compact schema grammar in [wire-format.md](internals/wire-format.md)); JSON Schema is the separate `Spec::to_json_schema` / `Spec::from_json_schema` conversion in ADR-0004. The descriptor form exists so a caller can carry a schema as ordinary JSON — for example in a JSON action whose field is named `schema` — without a second binary schema channel.
+`Spec` has a JSON-shaped descriptor form: `Spec::to_value()` renders a `Spec` as an `acc::Value` tree (the JSON-boundary tree; render it with `value_to_json_text`) and `Spec::from_value(&Value)` reads it back. This is a display and interchange form, not the wire schema and not JSON Schema. The wire schema is a first-class acc value (`TAG_SCHEMA` tag 0 plus the compact schema grammar in [wire-format.md](internals/wire-format.md)); JSON Schema is the separate `Spec::to_json_schema` / `Spec::from_json_schema` conversion in ADR-0004. The descriptor form exists so a caller can carry a schema as ordinary JSON — for example in a JSON action whose field is named `schema` — without a second binary schema channel.
 
 The conversion is between a `Spec` tree and a JSON value. It does not register names, resolve references or build a schema registry: every node of the tree is written inline.
 
@@ -137,12 +137,21 @@ The canonical output of `to_value()` uses `"i64"`, `"u64"`, `"f64"`, `"variant"`
 ## Reading and writing it from Rust
 
 ```rust
-let descriptor = serde_json::json!({
-    "struct": [
-        {"name": "slot", "type": "str"},
-        {"name": "price", "type": "str"}
-    ]
-});
+use acc::Value;
+
+let descriptor = Value::Map(vec![(
+    "struct".into(),
+    Value::List(vec![
+        Value::Map(vec![
+            ("name".into(), Value::Str("slot".into())),
+            ("type".into(), Value::Str("str".into())),
+        ]),
+        Value::Map(vec![
+            ("name".into(), Value::Str("price".into())),
+            ("type".into(), Value::Str("str".into())),
+        ]),
+    ]),
+)]);
 let spec = acc::Spec::from_value(&descriptor)?;
 let canonical = spec.to_value()?;
 ```

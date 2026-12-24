@@ -12,7 +12,7 @@ schema 不是外部 IDL，也不是第二种线格式：它是带 tag 0（`TAG_S
 
 - **声明值（declared values）**：闭合类型按 schema 编码字段：可选字段用 presence 位图，位置化的值按声明顺序写入，没有字段名、没有类型字节、没有帧长度。`AccWire` 为 Rust 类型生成编解码（v10 值模型不动这一层）。
 - **Rust 直接 typed 值**：`AccTyped` 直接从 Rust 字段生成 v10 struct 文档布局（`TypedDocument` / `TypedCell`），对 `payload_len` 使用一字节乐观回填，不经过 JSON 或 `acc::Value` 树。布局选择是运行时 `Options` 值：`Options::default()`（或 `Options::COMPACT`）把无符号整数写成 vint，`Options::FIXED` 保持声明的定宽，`with_int_encoding` 在预设上派生变体；`encode_typed_bytes_with` / `decode_typed_bytes_with` 接收它（`encode_typed_bytes` / `decode_typed_bytes` 用默认值），嵌套类型跟随同一选项。旧的 `AccWire` 声明层保持不变。`#[acc(open)]` 标在 struct 上声明 schema 的 open root variant segment（不是编码选项）：closed 结构以 `T` 编解码并拒绝未知字段；open 结构实现 `TypedOpenDocument`，API 形状为 `(T, Value)`（extras 是 variant map；空 map/`Null` 表示没有 root segment，无堆分配）。open/closed 位属于 schema，从不按值推断；完全动态的数据用 `Spec::Variant` / `acc::Value`。
-- **variant 层**：任意自描述值（null、bool、uint、int、f64、string、bytes、array、保序 map）带一个头字节 `payload_len << 4 | type`（载荷 0..14 内联，15 = 转义 vint），然后是负载；容器由长度定界、无 count，每个值都能只靠头字节跳过。这是无 schema 的逃生口。正常路径用原生 `acc::Value` 树（`encode_value_with_spec`/`decode_value_with_spec`）；`serde_json` 形态和 base64 只作为交换边界。JSON 文本可以在两层都直接与 acc 字节互转、不建任何树：schema-less variant 层用 `encode_value_json` / `decode_value_json`（及 `_with_vocab`），每一种 `Spec` 形状（静态/optional/variant 字段、根 variant、open struct）用 `encode_json_with_spec` / `decode_json_with_spec`——都是一趟解析/写出，容器头回填（ADR-0017）。
+- **variant 层**：任意自描述值（null、bool、uint、int、f64、string、bytes、array、保序 map）带一个头字节 `payload_len << 4 | type`（载荷 0..14 内联，15 = 转义 vint），然后是负载；容器由长度定界、无 count，每个值都能只靠头字节跳过。这是无 schema 的逃生口。正常路径用原生 `acc::Value` 树（`encode_value_with_spec`/`decode_value_with_spec`）；JSON 是边界，不是工作树。JSON 文本可以在两层都直接与 acc 字节互转、不建任何树：schema-less variant 层用 `encode_value_json` / `decode_value_json`（及 `_with_vocab`），每一种 `Spec` 形状（静态/optional/variant 字段、根 variant、open struct）用 `encode_json_with_spec` / `decode_json_with_spec`——都是一趟解析/写出，容器头回填（ADR-0017）。`acc` 不依赖 `serde_json`：serde 宿主打开可选的 `serde` feature 得到 `acc::Value` 的 `Serialize`/`Deserialize`（同一套 JSON 边界约定），`value_to_json_text` 把值树渲染成 JSON 文本（ADR-0018）。
 - **struct 文档**：schema 驱动的记录：一串按固定顺序排列的区域（`定宽 | flags | 存在位图 | 可选定宽 | 根 variant 段 | 变长格`），格无 tag、定宽格无长度、变长格自定界。开放根半是一个 variant 值。
 - **Records**：variant 层里的同构记录数组：字段名写一次，然后每行一个 variant 值列表。自描述，不需要外部 schema。
 - **类型化 collection / Typed records**：带 schema 的同质容器：`[schema 值][容器 kind 字节（array 或 map）][数据区]`；`TypedRecords` 是 struct schema 上的 array 情形。类型描述符随批传输，每格不带类型 tag；可选字段用每行 presence 位图；嵌套 struct/list/map 递归处理。
@@ -30,14 +30,14 @@ JSON 边界约定：超出 JSON 精确 f64 整数范围（±(2^53 - 1)）的整�
 | API | 声明方式 | schema 在线上 | 形态 |
 |---|---|---|---|
 | `AccTyped` derive | Rust struct 字段（`#[derive(AccTyped)]`；默认 closed，`#[acc(open)]` 声明 open root variant segment；选项是传给 encode/decode 的 `Options` 值） | 带外（`typed_spec(&opts)`；open schema 经 `TypedOpenDocument`） | 一份 v10 struct 文档或嵌套 cell；closed 是 `T`，open 是 `(T, Value)`；`encode_typed_bytes[_with]` / `TypedCell::encode_typed_cell` |
-| `TypedRecords` | 显式 `Spec` + JSON 行对象 | 头部内联：`[schema 值][array 容器 kind 0x01][数据区]` | 自描述类型化 collection（struct schema 上的 array），用 `encode_frame` 或 `Encode` 编码 |
+| `TypedRecords` | 显式 `Spec` + `acc::Value` 行 map | 头部内联：`[schema 值][array 容器 kind 0x01][数据区]` | 自描述类型化 collection（struct schema 上的 array），用 `encode_frame` 或 `Encode` 编码 |
 | `Records` | 字段名 + variant 行格 | 自描述 variant 形状（名字写一次，然后每行 variant 值） | 无 schema 的同构行；没有 `Spec` |
 | `AccWire` derive | Rust 类型；生成 `Encode`/`Decode`/`Fields`/`Schema` | 带外；`vocab_json` 导出描述符树 | 闭合声明值（fluxen 的 action 列表和 `Outflow`） |
 
 `TypedRecords` 是 collection 的入口：
 
 ```rust
-use acc::{Field, Spec, TypedRecords};
+use acc::{Field, Spec, TypedRecords, Value};
 
 let schema = Spec::structure(vec![
     Field { name: "slot".into(), ty: Spec::Str, optional: false },
@@ -45,12 +45,15 @@ let schema = Spec::structure(vec![
 ]);
 let batch = TypedRecords {
     schema,
-    rows: vec![serde_json::json!({"slot": "a", "price": 3})],
+    rows: vec![Value::Map(vec![
+        ("slot".into(), Value::Str("a".into())),
+        ("price".into(), Value::Uint(3)),
+    ])],
 };
 let bytes = acc::encode_frame(&batch)?; // VERSION + schema + array kind + rows
 ```
 
-`Spec` 可以直接用字面量构造（`Spec::U32`、`Spec::List`、`Spec::Struct { fields, open }`），也可以用 JSON 描述符（`Spec::from_value`）或 JSON Schema（`Spec::from_json_schema`）；JSON 形态是交换/显示形态，不是线上形态。描述符语法有专门参考：[docs/schema-descriptor.zh-CN.md](docs/schema-descriptor.zh-CN.md)。`TypedRecords` 的行是 JSON 对象，不是 `AccTyped` 值；`AccTyped` 类型的 schema 可以从 `T::typed_spec(&opts)` 取得，但没有把它的值转成 `TypedRecords` 行的适配器。线格式还定义了 `map` 容器（`0x02`），当前 Rust API 只暴露 array 情形（`TypedRecords`）。列没有共同类型或不需要 schema 时用无 schema 的 `Records`。两者的字节布局见 [docs/internals/wire-format.zh-CN.md](docs/internals/wire-format.zh-CN.md) §7；决策见 ADR-0014 §4。
+`Spec` 可以直接用字面量构造（`Spec::U32`、`Spec::List`、`Spec::Struct { fields, open }`），也可以用 JSON 描述符（`Spec::from_value`）或 JSON Schema（`Spec::from_json_schema`）；JSON 形态是交换/显示形态，不是线上形态。描述符语法有专门参考：[docs/schema-descriptor.zh-CN.md](docs/schema-descriptor.zh-CN.md)。`TypedRecords` 的行是按字段名索引的 `acc::Value` map，不是 `AccTyped` 值；`AccTyped` 类型的 schema 可以从 `T::typed_spec(&opts)` 取得，但没有把它的值转成 `TypedRecords` 行的适配器。线格式还定义了 `map` 容器（`0x02`），当前 Rust API 只暴露 array 情形（`TypedRecords`）。列没有共同类型或不需要 schema 时用无 schema 的 `Records`。两者的字节布局见 [docs/internals/wire-format.zh-CN.md](docs/internals/wire-format.zh-CN.md) §7；决策见 ADR-0014 §4。
 
 ## 想法
 

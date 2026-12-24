@@ -20,17 +20,33 @@ fn reply(json: String) -> u32 {
     Box::leak(out.into_boxed_slice()).as_mut_ptr() as u32
 }
 
-fn ok_value(value: &serde_json::Value) -> u32 {
-    match serde_json::to_string(value) {
-        Ok(json) => reply(format!("{{\"ok\":true,\"value\":{json}}}")),
-        Err(e) => err_reply(format!("json: {e}")),
+fn ok_json(json: &str) -> u32 {
+    reply(format!("{{\"ok\":true,\"value\":{json}}}"))
+}
+
+/// One JSON string literal (the error channel quotes free-form messages).
+fn json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
     }
+    out.push('"');
+    out
 }
 
 fn err_reply(msg: impl std::fmt::Display) -> u32 {
-    let text = msg.to_string();
-    let quoted = serde_json::to_string(&text).unwrap_or_else(|_| "\"decode error\"".to_string());
-    reply(format!("{{\"ok\":false,\"error\":{quoted}}}"))
+    reply(format!("{{\"ok\":false,\"error\":{}}}", json_string(&msg.to_string())))
 }
 
 /// Allocate `len` zeroed bytes for the JS side to write an input buffer into.
@@ -57,8 +73,8 @@ pub unsafe extern "C" fn decode_value(ptr: u32, len: u32) -> u32 {
     }
     // SAFETY: `ptr`/`len` come from `alloc` in the same wasm memory; the caller frees them.
     let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, len as usize) };
-    match acc::decode_value_bytes(bytes) {
-        Ok(value) => ok_value(&value),
+    match acc::decode_value_json(bytes) {
+        Ok(text) => ok_json(&text),
         Err(e) => err_reply(format!("value: {e}")),
     }
 }
@@ -78,8 +94,30 @@ pub unsafe extern "C" fn decode_typed_records(ptr: u32, len: u32) -> u32 {
                 Ok(schema) => schema,
                 Err(e) => return err_reply(format!("typed records schema: {e}")),
             };
-            let out = serde_json::json!({ "schema": schema, "rows": batch.rows });
-            ok_value(&out)
+            let schema_text = match acc::value_to_json_text(&schema) {
+                Ok(text) => text,
+                Err(e) => return err_reply(format!("typed records schema: {e}")),
+            };
+            // Rows are native values; render each under the batch schema so the JSON text keeps
+            // the typed conventions (bytes:/fixed_bytes: prefixes, uuid text, quant, big ints).
+            let mut rows = String::from("[");
+            for (i, row) in batch.rows.iter().enumerate() {
+                if i > 0 {
+                    rows.push(',');
+                }
+                let row_bytes = match acc::encode_value_with_spec(&batch.schema, row, None) {
+                    Ok(bytes) => bytes,
+                    Err(e) => return err_reply(format!("typed records row: {e}")),
+                };
+                match acc::decode_json_with_spec(&batch.schema, &row_bytes, None) {
+                    Ok(text) => rows.push_str(&text),
+                    Err(e) => return err_reply(format!("typed records row: {e}")),
+                }
+            }
+            rows.push(']');
+            reply(format!(
+                "{{\"ok\":true,\"value\":{{\"schema\":{schema_text},\"rows\":{rows}}}}}"
+            ))
         }
         Err(e) => err_reply(format!("typed records: {e}")),
     }

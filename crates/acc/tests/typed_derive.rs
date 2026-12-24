@@ -9,11 +9,15 @@
 )]
 
 use acc::{
-    IntEncoding, Options, Spec, TypedDocument, decode_typed_bytes, decode_typed_bytes_with,
-    decode_with_spec, encode_typed_bytes, encode_typed_bytes_with, encode_with_spec,
+    IntEncoding, Options, Spec, TypedDocument, Value, decode_typed_bytes,
+    decode_typed_bytes_with, decode_value_with_spec, encode_typed_bytes, encode_typed_bytes_with,
+    encode_value_with_spec,
 };
-use serde_json::{Map, Value as JsonValue, json};
 use std::collections::BTreeMap;
+
+fn map(pairs: Vec<(&str, Value)>) -> Value {
+    Value::Map(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
 
 #[derive(Debug, PartialEq, acc_derive::AccTyped)]
 struct Inner {
@@ -45,30 +49,34 @@ struct Big {
     text: String,
 }
 
-fn inner_json(code: u32, label: &str) -> JsonValue {
-    JsonValue::Object(Map::from_iter([
-        ("code".to_string(), json!(code)),
-        ("label".to_string(), JsonValue::String(label.to_string())),
-    ]))
-}
-
-fn row_json(note: Option<&str>) -> JsonValue {
-    let mut meta = Map::new();
-    for (k, v) in [("alpha", 1u32), ("beta", 2u32)] {
-        meta.insert(k.to_string(), json!(v));
-    }
-    let mut row = Map::new();
-    row.insert("id".to_string(), json!(1000u64));
-    row.insert("name".to_string(), json!("user-0000"));
-    row.insert("active".to_string(), json!(true));
-    row.insert("score".to_string(), json!(12.5));
+fn row_value(note: Option<&str>) -> Value {
+    let mut pairs = vec![
+        ("id", Value::Uint(1000)),
+        ("name", Value::Str("user-0000".into())),
+        ("active", Value::Bool(true)),
+        ("score", Value::Float(12.5)),
+    ];
     if let Some(note) = note {
-        row.insert("note".to_string(), json!(note));
+        pairs.push(("note", Value::Str(note.into())));
     }
-    row.insert("tags".to_string(), json!(["alpha", "common"]));
-    row.insert("meta".to_string(), JsonValue::Object(meta));
-    row.insert("inner".to_string(), inner_json(7, "nested"));
-    JsonValue::Object(row)
+    pairs.extend([
+        (
+            "tags",
+            Value::List(vec![Value::Str("alpha".into()), Value::Str("common".into())]),
+        ),
+        (
+            "meta",
+            map(vec![("alpha", Value::Uint(1)), ("beta", Value::Uint(2))]),
+        ),
+        (
+            "inner",
+            map(vec![
+                ("code", Value::Uint(7)),
+                ("label", Value::Str("nested".into())),
+            ]),
+        ),
+    ]);
+    map(pairs)
 }
 
 #[test]
@@ -91,12 +99,12 @@ fn typed_derive_wire_matches_schema_document() {
     };
     let spec = Row::typed_spec(&Options::default());
     let direct = encode_typed_bytes(&row).unwrap();
-    let via_schema = encode_with_spec(&spec, &row_json(Some("t0")), None).unwrap();
+    let via_schema = encode_value_with_spec(&spec, &row_value(Some("t0")), None).unwrap();
     assert_eq!(direct, via_schema);
     assert_eq!(decode_typed_bytes::<Row>(&via_schema).unwrap(), row);
     assert_eq!(
-        decode_with_spec(&spec, &direct, None).unwrap(),
-        row_json(Some("t0"))
+        decode_value_with_spec(&spec, &direct, None).unwrap(),
+        row_value(Some("t0"))
     );
 }
 
@@ -121,7 +129,7 @@ fn typed_derive_optional_absent_and_present() {
     let bytes = encode_typed_bytes(&row).unwrap();
     assert_eq!(
         bytes,
-        encode_with_spec(&Row::typed_spec(&Options::default()), &row_json(None), None).unwrap()
+        encode_value_with_spec(&Row::typed_spec(&Options::default()), &row_value(None), None).unwrap()
     );
     assert_eq!(decode_typed_bytes::<Row>(&bytes).unwrap(), row);
 }
@@ -132,11 +140,12 @@ fn typed_derive_optional_fixed_fields() {
         a: 9,
         b: Some(4242),
     };
-    let json = json!({"a": 9, "b": 4242});
+    let value = map(vec![("a", Value::Uint(9)), ("b", Value::Uint(4242))]);
     let bytes = encode_typed_bytes(&row).unwrap();
     assert_eq!(
         bytes,
-        encode_with_spec(&OptionalFixed::typed_spec(&Options::default()), &json, None).unwrap()
+        encode_value_with_spec(&OptionalFixed::typed_spec(&Options::default()), &value, None)
+            .unwrap()
     );
     assert_eq!(decode_typed_bytes::<OptionalFixed>(&bytes).unwrap(), row);
 
@@ -144,9 +153,9 @@ fn typed_derive_optional_fixed_fields() {
     let bytes = encode_typed_bytes(&absent).unwrap();
     assert_eq!(
         bytes,
-        encode_with_spec(
+        encode_value_with_spec(
             &OptionalFixed::typed_spec(&Options::default()),
-            &json!({"a": 9}),
+            &map(vec![("a", Value::Uint(9))]),
             None
         )
         .unwrap()
@@ -161,14 +170,17 @@ fn typed_derive_widens_payload_len_with_in_place_shift() {
         data,
         text: "x".repeat(40),
     };
-    let mut j = Map::new();
-    j.insert("data".to_string(), json!(big.data));
-    j.insert("text".to_string(), json!("x".repeat(40)));
-    let json = JsonValue::Object(j);
+    let value = map(vec![
+        (
+            "data",
+            Value::List(big.data.iter().map(|n| Value::Uint(u64::from(*n))).collect()),
+        ),
+        ("text", Value::Str(big.text.clone())),
+    ]);
     let bytes = encode_typed_bytes(&big).unwrap();
     assert_eq!(
         bytes,
-        encode_with_spec(&Big::typed_spec(&Options::default()), &json, None).unwrap()
+        encode_value_with_spec(&Big::typed_spec(&Options::default()), &value, None).unwrap()
     );
     assert_eq!(decode_typed_bytes::<Big>(&bytes).unwrap(), big);
 }
@@ -240,19 +252,19 @@ fn typed_derive_open_document_roundtrips_with_extras_tuple() {
     assert!(matches!(spec, Spec::Struct { open: true, .. }));
     let pair = (row.clone(), extras.clone());
     let bytes = encode_typed_bytes(&pair).unwrap();
-    let json = json!({
-        "id": 1000u64,
-        "name": "user-0000",
-        "note": "t0",
-        "tag": "x",
-        "n": 7,
-    });
-    assert_eq!(bytes, encode_with_spec(&spec, &json, None).unwrap());
+    let value = map(vec![
+        ("id", Value::Uint(1000)),
+        ("name", Value::Str("user-0000".into())),
+        ("note", Value::Str("t0".into())),
+        ("tag", Value::Str("x".into())),
+        ("n", Value::Int(7)),
+    ]);
+    assert_eq!(bytes, encode_value_with_spec(&spec, &value, None).unwrap());
     assert_eq!(
         decode_typed_bytes::<(OpenRow, acc::Value)>(&bytes).unwrap(),
         pair
     );
-    assert_eq!(decode_with_spec(&spec, &bytes, None).unwrap(), json);
+    assert_eq!(decode_value_with_spec(&spec, &bytes, None).unwrap(), value);
 }
 
 #[test]
@@ -265,8 +277,11 @@ fn typed_derive_open_document_empty_extras_has_no_wire_segment() {
     let spec = <OpenRow as acc::TypedOpenDocument>::typed_spec(&Options::default());
     let empty = (row.clone(), acc::Value::Map(Vec::new()));
     let bytes = encode_typed_bytes(&empty).unwrap();
-    let json = json!({"id": 1u64, "name": "n"});
-    assert_eq!(bytes, encode_with_spec(&spec, &json, None).unwrap());
+    let value = map(vec![
+        ("id", Value::Uint(1)),
+        ("name", Value::Str("n".into())),
+    ]);
+    assert_eq!(bytes, encode_value_with_spec(&spec, &value, None).unwrap());
     assert_eq!(
         decode_typed_bytes::<(OpenRow, acc::Value)>(&bytes).unwrap(),
         empty
@@ -326,14 +341,20 @@ fn runtime_options_select_fixed_and_vint_layouts() {
             label: "x".to_string(),
         },
     };
-    let json = json!({
-        "id": 5u64,
-        "count": 9u32,
-        "small": 7u16,
-        "name": "n",
-        "active": true,
-        "inner": {"code": 3u32, "label": "x"},
-    });
+    let value = map(vec![
+        ("id", Value::Uint(5)),
+        ("count", Value::Uint(9)),
+        ("small", Value::Uint(7)),
+        ("name", Value::Str("n".into())),
+        ("active", Value::Bool(true)),
+        (
+            "inner",
+            map(vec![
+                ("code", Value::Uint(3)),
+                ("label", Value::Str("x".into())),
+            ]),
+        ),
+    ]);
 
     let compact_inner = Spec::Struct {
         fields: vec![
@@ -391,11 +412,11 @@ fn runtime_options_select_fixed_and_vint_layouts() {
     let compact = encode_typed_bytes(&row).unwrap();
     assert_eq!(
         fixed,
-        encode_with_spec(&expected_fixed, &json, None).unwrap()
+        encode_value_with_spec(&expected_fixed, &value, None).unwrap()
     );
     assert_eq!(
         compact,
-        encode_with_spec(&expected_compact, &json, None).unwrap()
+        encode_value_with_spec(&expected_compact, &value, None).unwrap()
     );
     assert!(compact.len() < fixed.len());
     assert_eq!(

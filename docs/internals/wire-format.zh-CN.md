@@ -183,7 +183,7 @@ typed collection = [schema 值：00 + schema 语法（内联或 kind 25 ref）]
 
 `array` 数据区是元素的 `list<schema>` 格编码（`[payload_len vint][元素格...]`）；`map` 数据区是带键条目的 `map<schema>` 格编码（键按 §4，值按该 schema）。一个 schema 管所有元素；`TypedRecords` 就是 `struct` schema 上的 array 情形（每行一份文档）。词表作用域（map-key 作用域，以及头是 `ref` 时的 schema 词表作用域）由调用方带外提供；线上不带表也不带作用域 id。
 
-Rust API 把 array 情形暴露为 `TypedRecords { schema: Spec, rows }`（行是 JSON 对象；`Spec::structure` 或 `Spec::from_value` 构造 schema）；`map` 容器目前只有线格式语法，没有公开的 Rust 类型。`Records` 是无 schema 的 variant 层替代。存储文档通常**不带 schema**：表元数据持有它（okm 元数据面 / 声明），行是一份 struct 文档（§5）。不存在 `schema` 字段 kind；schema 不能出现在 variant 值里（类型 0 拒收），不能包含自身，schema 词表 ref 需要已声明作用域。
+Rust API 把 array 情形暴露为 `TypedRecords { schema: Spec, rows }`（行是按字段名索引的 `acc::Value` map，每列一个值；`Spec::structure` 或 `Spec::from_value` 构造 schema）；`map` 容器目前只有线格式语法，没有公开的 Rust 类型。`Records` 是无 schema 的 variant 层替代。存储文档通常**不带 schema**：表元数据持有它（okm 元数据面 / 声明），行是一份 struct 文档（§5）。不存在 `schema` 字段 kind；schema 不能出现在 variant 值里（类型 0 拒收），不能包含自身，schema 词表 ref 需要已声明作用域。
 
 ## 8. 词表规则
 

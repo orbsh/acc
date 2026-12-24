@@ -8,7 +8,9 @@
 )]
 
 use acc::{Decode, Field, Spec, TypedRecords, Vocab, VocabId, Vocabs, Writer};
-use serde_json::json;
+
+mod common;
+use common::{parse, parse_with};
 
 fn st(fields: Vec<Field>) -> Spec {
     Spec::Struct {
@@ -47,11 +49,9 @@ fn maps_encode_known_keys_as_ids_and_unknown_keys_inline() {
         v.intern(name);
     }
     vocabs.insert(v);
-    let value = json!({
-        "slot": "xmh.price.card.1",
-        "attrs": {"class": ["card"], "type": "text"},
-        "cold": 3
-    });
+    let value = parse(
+        r#"{"slot":"xmh.price.card.1","attrs":{"class":["card"],"type":"text"},"cold":3}"#,
+    );
     let bytes =
         acc::encode_value_bytes_with_vocab(&value, &vocabs, VocabId(7)).expect("encode with vocab");
     for name in ["slot", "attrs", "type", "class"] {
@@ -76,7 +76,7 @@ fn scopes_are_separate_id_spaces() {
     let mut one = Vocab::new(VocabId(1));
     one.intern("slot");
     vocabs.insert(one);
-    let value = json!({"slot": 1});
+    let value = parse(r#"{"slot":1}"#);
     let bytes =
         acc::encode_value_bytes_with_vocab(&value, &vocabs, VocabId(1)).expect("encode scope 1");
 
@@ -84,7 +84,7 @@ fn scopes_are_separate_id_spaces() {
     vocabs.insert(other);
     let misread = acc::decode_value_bytes_with_vocab(&bytes, &vocabs, VocabId(2))
         .expect("scope 2 knows id 1");
-    assert_eq!(misread, json!({"other": 1}));
+    assert_eq!(misread, parse(r#"{"other":1}"#));
 
     let short = Vocab::new(VocabId(3));
     vocabs.insert(short);
@@ -102,10 +102,7 @@ fn nested_maps_and_arrays_use_the_same_scope() {
         v.intern(name);
     }
     vocabs.insert(v);
-    let value = json!([
-        {"a": [{"b": {"c": 1}}], "d": null},
-        {"a": [], "d": true}
-    ]);
+    let value = parse(r#"[{"a":[{"b":{"c":1}}],"d":null},{"a":[],"d":true}]"#);
     let bytes = acc::encode_value_bytes_with_vocab(&value, &vocabs, VocabId(5)).expect("encode");
     assert_eq!(
         acc::decode_value_bytes_with_vocab(&bytes, &vocabs, VocabId(5)).expect("decode"),
@@ -137,10 +134,10 @@ fn typed_records_use_vocab_only_for_variant_maps() {
             optional: false,
         },
     ]);
-    let rows = vec![json!({
-        "slot": "xmh.price.card.1",
-        "attrs": {"class": ["card"], "type": "text"}
-    })];
+    let rows = vec![parse_with(
+        &spec,
+        r#"{"slot":"xmh.price.card.1","attrs":{"class":["card"],"type":"text"}}"#,
+    )];
     let batch = TypedRecords {
         schema: spec,
         rows: rows.clone(),

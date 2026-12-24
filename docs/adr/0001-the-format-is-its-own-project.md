@@ -6,7 +6,7 @@
 
 ## Context
 
-The `acc` crate started as a crate inside `fluxen`'s workspace (ADR 0080 in that repository). It is already generic: it depends only on `serde_json` and `thiserror`, and none of its code names a fluxen type. Its derive (`AccWire`) also quotes only `::acc::*` paths; it just lived inside `accrete_macro` beside fluxen's own derives.
+The `acc` crate started as a crate inside `fluxen`'s workspace (ADR 0080 in that repository). It is already generic: it depends only on `thiserror` (plus `ryu` for float text and the optional `serde` feature; ADR-0018), and none of its code names a fluxen type. Its derive (`AccWire`) also quotes only `::acc::*` paths; it just lived inside `accrete_macro` beside fluxen's own derives.
 
 The format has consumers beyond fluxen: reflux carries a Python binding and a Rust SDK over the same codec, the DevTools extension ships a wasm decoder of the value layer, and okm is evaluating the value layer and typed rows as a payload encoding. Format work also has its own cadence: the v3 and v4 wire changes each forced a reflux rebuild, a wasm rebuild and golden rewrites — a library's release cost was being paid out of a UI project's release line. And the next steps (a schema-bearing record batch, a vocabulary interface, JSON Schema conversion) are format decisions, not renderer decisions.
 

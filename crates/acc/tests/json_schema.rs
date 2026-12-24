@@ -8,7 +8,10 @@
 )]
 
 use acc::{Field, Spec};
-use serde_json::{Value, json};
+use serde_json::json;
+
+mod common;
+use common::{assert_json, to_acc};
 
 fn field(name: &str, ty: Spec) -> Field {
     Field {
@@ -52,8 +55,8 @@ fn sample_spec() -> Spec {
 #[test]
 fn export_writes_the_documented_json_schema_shape() {
     let schema = sample_spec().to_json_schema().expect("export");
-    assert_eq!(
-        schema,
+    assert_json(
+        &schema,
         json!({
             "type": "object",
             "properties": {
@@ -78,7 +81,7 @@ fn export_writes_the_documented_json_schema_shape() {
             "required": ["slot", "attrs", "nested", "tags", "meta", "amount", "maybe"],
             "additionalProperties": false,
             "x-acc-order": ["slot", "price", "attrs", "nested", "tags", "meta", "amount", "maybe"]
-        })
+        }),
     );
 }
 
@@ -92,7 +95,7 @@ fn export_import_round_trips_nested_specs() {
 
 #[test]
 fn import_reads_order_required_and_optional_from_the_extensions() {
-    let schema = json!({
+    let schema = to_acc(json!({
         "type": "object",
         "properties": {
             "b": {"type": "string"},
@@ -104,7 +107,7 @@ fn import_reads_order_required_and_optional_from_the_extensions() {
         "required": ["a", "d"],
         "x-acc-order": ["b", "a", "d", "m", "l"],
         "additionalProperties": false
-    });
+    }));
     let spec = Spec::from_json_schema(&schema).expect("import");
     let Spec::Struct { fields, open } = spec else {
         panic!("expected struct");
@@ -122,14 +125,14 @@ fn import_reads_order_required_and_optional_from_the_extensions() {
 
 #[test]
 fn without_x_acc_order_properties_order_is_the_fallback() {
-    let schema = json!({
+    let schema = to_acc(json!({
         "type": "object",
         "properties": {
             "b": {"type": "string"},
             "a": {"type": "boolean"}
         },
         "required": ["a", "b"]
-    });
+    }));
     let Spec::Struct { fields, .. } = Spec::from_json_schema(&schema).expect("import") else {
         panic!("expected struct");
     };
@@ -146,24 +149,23 @@ fn variant_accepts_true_empty_object_and_annotations_only() {
         json!({"description": "d"}),
     ] {
         assert_eq!(
-            Spec::from_json_schema(&schema).expect("import"),
-            Spec::Variant,
-            "schema {schema}"
+            Spec::from_json_schema(&to_acc(schema)).expect("import"),
+            Spec::Variant
         );
     }
     assert_eq!(
         Spec::Variant.to_json_schema().expect("export"),
-        Value::Bool(true)
+        acc::Value::Bool(true)
     );
 }
 
 #[test]
 fn open_objects_and_unsupported_keywords_are_refused() {
-    let open = json!({
+    let open = to_acc(json!({
         "type": "object",
         "properties": {"a": {"type": "string"}},
         "additionalProperties": true
-    });
+    }));
     assert!(Spec::from_json_schema(&open).is_err());
 
     for schema in [
@@ -181,8 +183,8 @@ fn open_objects_and_unsupported_keywords_are_refused() {
         json!(false),
     ] {
         assert!(
-            Spec::from_json_schema(&schema).is_err(),
-            "schema must be refused: {schema}"
+            Spec::from_json_schema(&to_acc(schema)).is_err(),
+            "schema must be refused"
         );
     }
 }
@@ -195,9 +197,13 @@ fn nesting_beyond_the_depth_cap_is_refused_in_both_directions() {
     }
     assert!(spec.to_json_schema().is_err());
 
-    let mut schema = json!({"type": "string"});
+    // The text boundary refuses deeper trees too, so wrap the schema value directly.
+    let mut schema = acc::Value::Map(vec![("type".into(), acc::Value::Str("string".into()))]);
     for _ in 0..70 {
-        schema = json!({"type": "array", "items": schema});
+        schema = acc::Value::Map(vec![
+            ("type".into(), acc::Value::Str("array".into())),
+            ("items".into(), schema),
+        ]);
     }
     assert!(Spec::from_json_schema(&schema).is_err());
 }
