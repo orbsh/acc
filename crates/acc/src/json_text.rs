@@ -22,19 +22,22 @@ use crate::{
 };
 
 /// Parse JSON text straight into unframed acc variant bytes (no schema, no vocabulary).
-pub fn encode_value_json(text: &str) -> Result<Vec<u8>, Error> {
-    encode_text(text, None)
+/// `text` accepts anything convertible into a borrowed or owned string (`&str`, `String`, `Cow`).
+pub fn encode_value_json<'a>(text: impl Into<std::borrow::Cow<'a, str>>) -> Result<Vec<u8>, Error> {
+    let text = text.into();
+    encode_text(text.as_ref(), None)
 }
 
 /// [`encode_value_json`] under a vocabulary scope for map keys (the same key grammar as
 /// [`crate::encode_value_bytes_with_vocab`]).
-pub fn encode_value_json_with_vocab(
-    text: &str,
+pub fn encode_value_json_with_vocab<'a>(
+    text: impl Into<std::borrow::Cow<'a, str>>,
     vocabs: &Vocabs,
     id: VocabId,
 ) -> Result<Vec<u8>, Error> {
+    let text = text.into();
     let vocab = vocabs.get(id).ok_or_else(|| scope_error(id))?;
-    encode_text(text, Some(vocab))
+    encode_text(text.as_ref(), Some(vocab))
 }
 
 /// Decode unframed acc variant bytes straight to JSON text (no intermediate value tree).
@@ -82,12 +85,13 @@ fn decode_bytes(bytes: &[u8], vocab: Option<&crate::Vocab>) -> Result<String, Er
 /// `acc::Value` tree, no sizing traversal). Every `Spec` shape is covered: static and optional
 /// fields, declared `variant` fields, a root `variant`, and an open struct document with its root
 /// variant segment.
-pub fn encode_json_with_spec(
+pub fn encode_json_with_spec<'a>(
     spec: &Spec,
-    text: &str,
+    text: impl Into<std::borrow::Cow<'a, str>>,
     vocab: Option<&crate::Vocab>,
 ) -> Result<Vec<u8>, Error> {
     validate_spec(spec)?;
+    let text = text.into();
     let mut parser = Parser {
         src: text.as_bytes(),
         pos: 0,
@@ -1456,6 +1460,21 @@ mod schema_text_tests {
         parity(
             &map_spec,
             r#"{"one":{"id":1,"name":"a","tag":"t"},"two":{"id":2}}"#,
+        );
+    }
+
+    #[test]
+    fn text_inputs_accept_owned_and_borrowed_strings() {
+        let owned = String::from("{\"a\":1}");
+        let bytes = encode_value_json(owned.clone()).unwrap();
+        assert_eq!(bytes, encode_value_json(owned.as_str()).unwrap());
+        let spec = Spec::Struct {
+            fields: vec![field("a", Spec::U32, false)],
+            open: false,
+        };
+        assert_eq!(
+            encode_json_with_spec(&spec, owned.clone(), None).unwrap(),
+            encode_json_with_spec(&spec, owned.as_str(), None).unwrap()
         );
     }
 
