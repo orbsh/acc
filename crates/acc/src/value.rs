@@ -30,6 +30,13 @@ pub enum Value {
     Map(Vec<(String, Value)>),
 }
 
+/// The empty value of a container default is `Null`, so `Default` needs no choice at call sites.
+impl Default for Value {
+    fn default() -> Self {
+        Value::Null
+    }
+}
+
 impl Value {
     /// The member named `name` of a map value, first hit.
     pub fn get(&self, name: &str) -> Option<&Value> {
