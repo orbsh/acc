@@ -46,7 +46,10 @@ fn json_string(s: &str) -> String {
 }
 
 fn err_reply(msg: impl std::fmt::Display) -> u32 {
-    reply(format!("{{\"ok\":false,\"error\":{}}}", json_string(&msg.to_string())))
+    reply(format!(
+        "{{\"ok\":false,\"error\":{}}}",
+        json_string(&msg.to_string())
+    ))
 }
 
 /// Allocate `len` zeroed bytes for the JS side to write an input buffer into.

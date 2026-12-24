@@ -55,10 +55,7 @@ fn schema_of(spec: &Spec, depth: usize) -> Result<Value, Error> {
         Spec::Bool => object(vec![("type", Value::Str("boolean".into()))]),
         Spec::U8 | Spec::U16 | Spec::U32 => object(vec![
             ("type", Value::Str("integer".into())),
-            (
-                "x-acc-kind",
-                Value::Str(format!("{spec:?}").to_lowercase()),
-            ),
+            ("x-acc-kind", Value::Str(format!("{spec:?}").to_lowercase())),
         ]),
         Spec::U64 => object(vec![
             ("type", Value::Str("integer".into())),
@@ -66,10 +63,7 @@ fn schema_of(spec: &Spec, depth: usize) -> Result<Value, Error> {
         ]),
         Spec::I8 | Spec::I16 | Spec::I32 => object(vec![
             ("type", Value::Str("integer".into())),
-            (
-                "x-acc-kind",
-                Value::Str(format!("{spec:?}").to_lowercase()),
-            ),
+            ("x-acc-kind", Value::Str(format!("{spec:?}").to_lowercase())),
         ]),
         Spec::I64 => object(vec![("type", Value::Str("integer".into()))]),
         Spec::F32 => object(vec![

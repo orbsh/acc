@@ -49,9 +49,8 @@ fn maps_encode_known_keys_as_ids_and_unknown_keys_inline() {
         v.intern(name);
     }
     vocabs.insert(v);
-    let value = parse(
-        r#"{"slot":"xmh.price.card.1","attrs":{"class":["card"],"type":"text"},"cold":3}"#,
-    );
+    let value =
+        parse(r#"{"slot":"xmh.price.card.1","attrs":{"class":["card"],"type":"text"},"cold":3}"#);
     let bytes =
         acc::encode_value_bytes_with_vocab(&value, &vocabs, VocabId(7)).expect("encode with vocab");
     for name in ["slot", "attrs", "type", "class"] {

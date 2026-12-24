@@ -124,27 +124,18 @@ impl Spec {
             Spec::I64 => Value::Str("i64".into()),
             Spec::F32 => Value::Str("f32".into()),
             Spec::F64 => Value::Str("f64".into()),
-            Spec::FixedBytes(n) => Value::Map(vec![(
-                "fixed_bytes".into(),
-                Value::Uint(*n as u64),
-            )]),
+            Spec::FixedBytes(n) => Value::Map(vec![("fixed_bytes".into(), Value::Uint(*n as u64))]),
             Spec::Uuid4 => Value::Str("uuid4".into()),
             Spec::Uuid7 => Value::Str("uuid7".into()),
             Spec::Vocab(w) => Value::Map(vec![("vocab".into(), Value::Uint(u64::from(*w)))]),
             Spec::Quant(p) => Value::Map(vec![("quant".into(), Value::Uint(u64::from(*p)))]),
-            Spec::Offset(base) => {
-                Value::Map(vec![("offset".into(), Value::Int(*base))])
-            }
+            Spec::Offset(base) => Value::Map(vec![("offset".into(), Value::Int(*base))]),
             Spec::Vint(w) => Value::Map(vec![("vint".into(), Value::Uint(u64::from(*w)))]),
             Spec::Str => Value::Str("str".into()),
             Spec::Bytes => Value::Str("bytes".into()),
             Spec::Variant => Value::Str("variant".into()),
-            Spec::List(inner) => {
-                Value::Map(vec![("list".into(), inner.to_value_at(depth + 1)?)])
-            }
-            Spec::Map(inner) => {
-                Value::Map(vec![("map".into(), inner.to_value_at(depth + 1)?)])
-            }
+            Spec::List(inner) => Value::Map(vec![("list".into(), inner.to_value_at(depth + 1)?)]),
+            Spec::Map(inner) => Value::Map(vec![("map".into(), inner.to_value_at(depth + 1)?)]),
             Spec::Struct { fields, open } => {
                 validate_struct(fields, *open)?;
                 let mut out = Vec::with_capacity(fields.len());
@@ -1832,8 +1823,9 @@ fn quant_to_json(scaled: i64, p: u8) -> Value {
 
 fn parse_quant_json(v: &Value, p: u8) -> Result<i64, Error> {
     let text = match v {
-        Value::Int(_) | Value::Uint(_) | Value::Float(_) => super::number_text(v)
-            .ok_or_else(|| Error::Value("expected a number".into()))?,
+        Value::Int(_) | Value::Uint(_) | Value::Float(_) => {
+            super::number_text(v).ok_or_else(|| Error::Value("expected a number".into()))?
+        }
         Value::Str(s) => s.clone(),
         _ => return Err(Error::Value("expected a number".into())),
     };

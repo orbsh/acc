@@ -9,9 +9,8 @@
 )]
 
 use acc::{
-    IntEncoding, Options, Spec, TypedDocument, Value, decode_typed_bytes,
-    decode_typed_bytes_with, decode_value_with_spec, encode_typed_bytes, encode_typed_bytes_with,
-    encode_value_with_spec,
+    IntEncoding, Options, Spec, TypedDocument, Value, decode_typed_bytes, decode_typed_bytes_with,
+    decode_value_with_spec, encode_typed_bytes, encode_typed_bytes_with, encode_value_with_spec,
 };
 use std::collections::BTreeMap;
 
@@ -62,7 +61,10 @@ fn row_value(note: Option<&str>) -> Value {
     pairs.extend([
         (
             "tags",
-            Value::List(vec![Value::Str("alpha".into()), Value::Str("common".into())]),
+            Value::List(vec![
+                Value::Str("alpha".into()),
+                Value::Str("common".into()),
+            ]),
         ),
         (
             "meta",
@@ -129,7 +131,12 @@ fn typed_derive_optional_absent_and_present() {
     let bytes = encode_typed_bytes(&row).unwrap();
     assert_eq!(
         bytes,
-        encode_value_with_spec(&Row::typed_spec(&Options::default()), &row_value(None), None).unwrap()
+        encode_value_with_spec(
+            &Row::typed_spec(&Options::default()),
+            &row_value(None),
+            None
+        )
+        .unwrap()
     );
     assert_eq!(decode_typed_bytes::<Row>(&bytes).unwrap(), row);
 }
@@ -144,8 +151,12 @@ fn typed_derive_optional_fixed_fields() {
     let bytes = encode_typed_bytes(&row).unwrap();
     assert_eq!(
         bytes,
-        encode_value_with_spec(&OptionalFixed::typed_spec(&Options::default()), &value, None)
-            .unwrap()
+        encode_value_with_spec(
+            &OptionalFixed::typed_spec(&Options::default()),
+            &value,
+            None
+        )
+        .unwrap()
     );
     assert_eq!(decode_typed_bytes::<OptionalFixed>(&bytes).unwrap(), row);
 
@@ -173,7 +184,12 @@ fn typed_derive_widens_payload_len_with_in_place_shift() {
     let value = map(vec![
         (
             "data",
-            Value::List(big.data.iter().map(|n| Value::Uint(u64::from(*n))).collect()),
+            Value::List(
+                big.data
+                    .iter()
+                    .map(|n| Value::Uint(u64::from(*n)))
+                    .collect(),
+            ),
         ),
         ("text", Value::Str(big.text.clone())),
     ]);

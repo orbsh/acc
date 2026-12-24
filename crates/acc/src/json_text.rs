@@ -1351,7 +1351,10 @@ mod tests {
 
     #[test]
     fn canonical_text_applies_the_boundary_conventions() {
-        assert_eq!(stable(" [1, {\"b\": 2, \"a\": \"x\"}] "), "[1,{\"b\":2,\"a\":\"x\"}]");
+        assert_eq!(
+            stable(" [1, {\"b\": 2, \"a\": \"x\"}] "),
+            "[1,{\"b\":2,\"a\":\"x\"}]"
+        );
         // Integers beyond the safe range come back as decimal text literals.
         assert_eq!(stable("9007199254740992"), "\"9007199254740992\"");
         assert_eq!(stable("-9007199254740992"), "\"-9007199254740992\"");
@@ -1501,7 +1504,10 @@ mod schema_text_tests {
             &spec,
             r#"{"a":0,"c":null,"d":[],"e":{},"q":"1.25","f":"AQI=","u":"00112233-4455-6677-8899-aabbccddeeff","v":0,"g":100}"#,
         );
-        assert!(text.contains(r#""q":1.25"#), "quant renders as a number: {text}");
+        assert!(
+            text.contains(r#""q":1.25"#),
+            "quant renders as a number: {text}"
+        );
         assert!(
             text.contains(r#""f":"fixed_bytes:AQI=""#),
             "fixed bytes render with their prefix: {text}"
@@ -1518,7 +1524,10 @@ mod schema_text_tests {
             &spec,
             r#"{"a":7,"b":"x","extra":{"n":1,"s":"hi"},"more":[true,null]}"#,
         );
-        assert!(text.contains(r#""extra":{"n":1,"s":"hi"}"#), "open field kept: {text}");
+        assert!(
+            text.contains(r#""extra":{"n":1,"s":"hi"}"#),
+            "open field kept: {text}"
+        );
         parity(&spec, r#"{"a":7}"#);
         parity(&spec, r#"{"a":7,"b":"z"}"#);
     }

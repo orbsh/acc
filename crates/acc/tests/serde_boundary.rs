@@ -38,10 +38,7 @@ fn scalars_and_containers_round_trip() {
 fn boundary_conventions_apply_on_both_sides() {
     // Bytes are `acc:<base64>` in JSON text and come back as bytes.
     let bytes = Value::Bytes(vec![1, 2, 3]);
-    assert_eq!(
-        serde_json::to_string(&bytes).unwrap(),
-        r#""acc:AQID""#
-    );
+    assert_eq!(serde_json::to_string(&bytes).unwrap(), r#""acc:AQID""#);
     assert_eq!(round_trip(&bytes), bytes);
     assert_eq!(
         serde_json::from_str::<Value>(r#""acc:bytes:AQID""#).unwrap(),

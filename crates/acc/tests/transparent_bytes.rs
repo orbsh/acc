@@ -119,7 +119,8 @@ fn json_boundary_uses_typed_bytes_and_tagged_variant_strings() {
 
     let variant_spec = st(vec![field("dyn", Spec::Variant)]);
     let value = r#"{"dyn":{"raw":"acc:3q2+7w==","text":"hello"}}"#;
-    let bytes = acc::encode_json_with_spec(&variant_spec, value, None).expect("json encode variant");
+    let bytes =
+        acc::encode_json_with_spec(&variant_spec, value, None).expect("json encode variant");
     assert_eq!(
         acc::decode_json_with_spec(&variant_spec, &bytes, None).expect("json decode variant"),
         value

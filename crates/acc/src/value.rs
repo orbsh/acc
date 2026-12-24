@@ -49,10 +49,7 @@ impl Value {
     /// The member named `name` of a map value, first hit (mutable).
     pub fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
         match self {
-            Value::Map(pairs) => pairs
-                .iter_mut()
-                .find(|(k, _)| k == name)
-                .map(|(_, v)| v),
+            Value::Map(pairs) => pairs.iter_mut().find(|(k, _)| k == name).map(|(_, v)| v),
             _ => None,
         }
     }

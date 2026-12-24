@@ -13,9 +13,7 @@ use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{
-    JSON_SAFE_INT_MAX, Value, base64_decode, base64_encode, parse_large_int_text,
-};
+use crate::{JSON_SAFE_INT_MAX, Value, base64_decode, base64_encode, parse_large_int_text};
 
 fn int_from_unsigned(u: u64) -> Value {
     // The text parser and the former JSON-tree path both try `i64` first, so small non-negative
