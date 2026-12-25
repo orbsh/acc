@@ -11,7 +11,7 @@ use acc::{Field, Spec};
 use serde_json::json;
 
 mod common;
-use common::{assert_json, to_acc};
+use common::{assert_json, parse, to_acc};
 
 fn field(name: &str, ty: Spec) -> Field {
     Field {
@@ -125,14 +125,11 @@ fn import_reads_order_required_and_optional_from_the_extensions() {
 
 #[test]
 fn without_x_acc_order_properties_order_is_the_fallback() {
-    let schema = to_acc(json!({
-        "type": "object",
-        "properties": {
-            "b": {"type": "string"},
-            "a": {"type": "boolean"}
-        },
-        "required": ["a", "b"]
-    }));
+    // Raw JSON text keeps the written property order; serde_json::Value sorts object keys by
+    // default and would erase what this test is checking.
+    let schema = parse(
+        r#"{"type":"object","properties":{"b":{"type":"string"},"a":{"type":"boolean"}},"required":["a","b"]}"#,
+    );
     let Spec::Struct { fields, .. } = Spec::from_json_schema(&schema).expect("import") else {
         panic!("expected struct");
     };

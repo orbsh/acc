@@ -11,7 +11,7 @@ use acc::{Decode, Encode, Field, Records, Spec, TypedRecords, Value, Writer};
 use serde_json::json;
 
 mod common;
-use common::{parse_with, to_acc};
+use common::{parse, parse_with, to_acc};
 
 fn field(name: &str, ty: Spec) -> Field {
     Field {
@@ -58,13 +58,9 @@ fn spec_round_trips_through_the_json_form_and_the_compact_wire_form() {
     let value = spec.to_value().expect("to value");
     assert_eq!(
         value,
-        to_acc(json!({
-            "struct": [
-                {"name": "slot", "type": "str"},
-                {"name": "price", "type": "u64", "optional": true},
-                {"name": "tags", "type": {"list": {"map": {"struct": [{"name": "k", "type": "bool"}]}}}}
-            ]
-        }))
+        parse(
+            r#"{"struct":[{"name":"slot","type":"str"},{"name":"price","type":"u64","optional":true},{"name":"tags","type":{"list":{"map":{"struct":[{"name":"k","type":"bool"}]}}}}]}"#
+        )
     );
     assert_eq!(Spec::from_value(&value).expect("from value"), spec);
 

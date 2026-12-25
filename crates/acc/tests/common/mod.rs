@@ -11,8 +11,7 @@ pub fn parse(text: &str) -> Value {
     acc::decode_value_bytes(&bytes).expect("decode value")
 }
 
-/// Convert a `serde_json::Value` literal fixture into an `acc::Value` through its JSON text,
-/// preserving key order.
+/// Convert a `serde_json::Value` literal fixture into an `acc::Value` through its JSON text.
 pub fn to_acc(value: serde_json::Value) -> Value {
     parse(&serde_json::to_string(&value).expect("json text"))
 }
