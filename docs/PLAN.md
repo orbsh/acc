@@ -103,7 +103,7 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 - [x] Tests: schema bytes for kind 24; tag width boundary at 256/257 variants; tag ≥ count refused; root enum document layout vs field enum flags/bitmap (required/optional present/absent); unit/newtype/named/tuple round trips; non-enum struct bytes unchanged vs v10 except `VERSION`; schema vocabulary refs and random field access with enum fields; descriptor and JSON text round trips; JSON Schema refusal; `AccTyped` enum derive tests; `cargo test --offline` and `cargo clippy --offline --all-targets` green.
 - [x] Docs synced: `docs/internals/wire-format.md` kind table (0..26) and enum cell/tag rules, `docs/schema-descriptor.md`, README/README.zh-CN schema kinds and declaration surface, module docs; ADR-0019 status Accepted.
 - [x] `crates/acc-wasm` rebuilt for wire 11 and Node golden regenerated; release `v0.11.0`.
-- [ ] Downstream cutover (okm, fluxen, reflux, prism, effector, bindings) per the cross-repo checklist; tracked in the consumer repositories.
+- [x] Downstream cutover: okm v0.6.6 (+ four binding locks), fluxen v0.9.3 (+ DevTools decoder wasm), reflux v0.6.12, prism v0.6.1, effector/induction/gravity/skiff/ludifex lock follows; aura/krystallizer lock follows (gitignored).
 
 ## Landed outside the phases
 

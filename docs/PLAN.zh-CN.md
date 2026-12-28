@@ -99,7 +99,7 @@
 - [x] 测试：kind 24 的 schema 字节；256/257 变体的标签宽度边界；标签 ≥ count 拒收；根 enum 文档布局对比字段 enum 的 flags/bitmap（required/optional present/absent）；unit/newtype/命名/元组往返；非 enum 结构体字节除 `VERSION` 外与 v10 相同；schema 词表引用与随机字段访问遇 enum 字段；描述符和 JSON 文本往返；JSON Schema 拒绝；`AccTyped` enum derive 测试；`cargo test --offline` 与 `cargo clippy --offline --all-targets` 全绿。
 - [x] 文档同步：`docs/internals/wire-format.md` 的 kind 表（0..26）与 enum 单元格/标签规则、`docs/schema-descriptor.md`、README/README.zh-CN 的 schema kind 与声明面、模块文档；ADR-0019 状态 Accepted。
 - [x] `crates/acc-wasm` 按 wire 11 重建并重新生成 Node golden；发布 `v0.11.0`。
-- [ ] 下游切换（okm、fluxen、reflux、prism、effector、各 binding）按跨仓清单执行；在消费仓跟踪。
+- [x] 下游切换：okm v0.6.6（含四个 binding 锁）、fluxen v0.9.3（含 DevTools 解码 wasm）、reflux v0.6.12、prism v0.6.1，effector/induction/gravity/skiff/ludifex 锁跟新；aura/krystallizer 锁跟新（gitignore）。
 
 ## 阶段之外已落地
 
