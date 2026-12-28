@@ -20,6 +20,7 @@
 - [0016 — Runtime encoding options replace the compile-time profiles](0016-runtime-encoding-options.md)
 - [0017 — Direct JSON text ↔ acc bytes](0017-direct-json-text.md)
 - [0018 — `acc::Value` is the single value tree; `serde_json` is not a dependency](0018-acc-value-is-the-value-tree.md)
+- [0019 — A closed `enum` schema kind and a tidy kind numbering](0019-enum-schema-kind.md)
 
 ## Moved from okm (value/encoding decisions)
 

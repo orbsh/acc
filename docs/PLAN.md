@@ -94,6 +94,16 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 - [x] `AccTyped` derive drops the profile attribute parser and generated profile methods; `#[acc(...)]` on an `AccTyped` struct is a compile error naming `Options`.
 - [x] Tests: profile test rewritten over `Options` (compact/fixed specs and bytes, `Options::FIXED`, builder override); README/README.zh-CN declaration surface and Ideas #7 updated; wire `VERSION` stays 10.
 
+## Phase 13 — enum schema kind and tidy kind numbering (`VERSION` 11, ADR-0019)
+
+- [ ] Schema kind renumbering: fixed kinds 0..17 unchanged; variable kinds become 18 `vint`, 19 `str`, 20 `bytes`, 21 `list`, 22 `map`, 23 `struct`, 24 `enum`, 25 `variant`, 26 `ref`; `VERSION` 10 → 11; kind constants, schema grammar, wire docs and fixtures updated; old v10 frames rejected.
+- [ ] `Spec::Enum { variants: Vec<EnumVariant> }`, `EnumVariant { name, ty }`: schema grammar kind 24 payload = `variant_count` vint (1..=65536) + per variant non-empty unique name + nested payload schema (unit = `Spec::Null`); depth 64 applies; descriptor `to_value`/`from_value` spell `{"enum": [{"name": ..., "type": ...}]}`; `to_json_schema` refuses `Enum`; direct JSON text uses the single-key object `{"Name": <payload>}` (unit `{"Name": null}`).
+- [ ] Value codec: enum cell = tag (1 byte for count ≤ 256, 2 bytes big-endian for 257..=65536; tag ≥ count refused) + chosen variant's payload cell; unit = tag only; root enum document is the cell (no flags/bitmap); required field in variable cells (flags bit 1, no bitmap bit); optional field in the shared presence bitmap, absent = zero bytes; structs with no enum field keep their exact v10 bytes.
+- [ ] `AccTyped` derive enums: `TypedCell` + `TypedDocument`; unit / newtype / named / tuple variants (`Spec::Null`, payload schema, `Spec::Struct` with numeric field names for tuples); field type mapping resolves `Spec::Enum`; generics still refused; `#[acc(open)]` on an enum refused; `Option<E>` fields work; `Options` does not change tags.
+- [ ] Tests: schema bytes for kind 24; tag width boundary at 256/257 variants; tag ≥ count refused; root enum document layout vs field enum flags/bitmap (required/optional present/absent); unit/newtype/named/tuple round trips; non-enum struct bytes unchanged vs v10 except `VERSION`; schema vocabulary refs and random field access with enum fields; descriptor and JSON text round trips; JSON Schema refusal; `AccTyped` enum derive tests; `cargo test --offline` and `cargo clippy --offline --all-targets` green.
+- [ ] Docs synced: `docs/internals/wire-format.md` kind table (0..26) and enum cell/tag rules, `docs/schema-descriptor.md`, README/README.zh-CN schema kinds and declaration surface, module docs; ADR-0019 status Accepted.
+- [ ] `crates/acc-wasm` rebuilt for wire 11 and Node golden regenerated; downstream cutover (okm, fluxen, reflux, prism, effector, bindings) tracked and released as `v0.11.0`.
+
 ## Landed outside the phases
 
 - [x] Direct Rust typed encoding: `AccTyped` derive, `TypedCell` / `TypedDocument`, optimistic one-byte `payload_len` backfill, and document-level fixed/vint profiles (ADR-0015).

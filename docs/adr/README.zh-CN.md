@@ -20,6 +20,7 @@
 - [0016 — 运行时编码选项取代编译期 profile](0016-runtime-encoding-options.zh-CN.md)
 - [0017 — JSON 文本 ↔ acc 字节直转](0017-direct-json-text.zh-CN.md)
 - [0018 — `acc::Value` 是唯一的值树；`serde_json` 不是依赖](0018-acc-value-is-the-value-tree.zh-CN.md)
+- [0019 — 闭集 `enum` schema kind 与整齐的 kind 编号](0019-enum-schema-kind.zh-CN.md)
 
 ## 自 okm 迁入的编码决策
 
