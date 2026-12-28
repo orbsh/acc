@@ -2,7 +2,7 @@
 
 > **Languages:** English (primary) · [中文](wire-format.zh-CN.md)
 
-**Status:** normative reference for the current format (`VERSION` 10: the ADR-0014 storage-first value model; landed in `crates/acc/src`). This is the single place for the byte layout and encoding rules; decisions and their rationale live in [ADR-0014](../adr/0014-storage-first-value-model.md) and the ADRs it absorbs (0012, 0013) and references (0003, 0006, 0007, 0008, 0009, 0011).
+**Status:** normative reference for the current format (`VERSION` 11: ADR-0019 adds the closed `enum` kind and renumbers the variable kinds; inside it the ADR-0014 storage-first value model stands; landed in `crates/acc/src`). This is the single place for the byte layout and encoding rules; decisions and their rationale live in [ADR-0014](../adr/0014-storage-first-value-model.md) and the ADRs it absorbs (0012, 0013) and references (0003, 0006, 0007, 0008, 0009, 0011).
 
 ## 1. Vocabulary and layers
 
@@ -74,14 +74,19 @@ Kind byte 0..127 (bit 7 is the optional flag only in a struct field's kind byte;
 | 21 | `list<T>` | nested schema `T` |
 | 22 | `map<V>` | nested schema `V` (keys are string-semantic; §4) |
 | 23 | `struct` | field count vint, struct flags byte, then fields |
-| 24 | `variant` | none |
-| 25 | `ref` | schema-vocabulary id as vint (ADR-0007) |
+| 24 | `enum` | variant count vint, then per variant `[name len vint][UTF-8]` + nested payload schema |
+| 25 | `variant` | none |
+| 26 | `ref` | schema-vocabulary id as vint (ADR-0007) |
 
-**Fixed-width kinds** are 0..17 (width 0 for null; `vocab<W>` width W; `quant` width 8; `offset` width 4; uuid 16; fixed_bytes N). **Variable kinds** are 18..25 (`vint`, `str`, `bytes`, `list`, `map`, `struct`, `variant`, `ref` expanding to a schema whose width class applies).
+**Fixed-width kinds** are 0..17 (width 0 for null; `vocab<W>` width W; `quant` width 8; `offset` width 4; uuid 16; fixed_bytes N). **Variable kinds** are 18..26 (`vint`, `str`, `bytes`, `list`, `map`, `struct`, `enum`, `variant`, `ref` expanding to a schema whose width class applies).
 
 **`struct` payload:** `field_count` (vint), `struct_flags` (one byte: bit 0 = this schema allows a root variant segment; bits 1..7 must be 0), then `field_count` fields. One field = name (`[len vint][UTF-8]`), kind byte (`optional_bit 0x80 | kind id`), then that kind's parameters/nested schema. Limits: depth 64 (`MAX_DEPTH`), duplicate field names refused, at most 64 optional fields per struct, every width/parameter valid. A struct needs at least one declared field; a schema-less root is `variant` (a struct with no declared fields is refused).
 
-**`ref` (25):** vint id into the caller-declared schema vocabulary (`SchemaVocabs`, ids from 1, out of band). The encoder writes the root inline and may replace nested compound nodes with refs; the decoder resolves refs anywhere including a root ref and requires the declared scope; a ref expands to a finite tree; recursion is not expressible.
+**`enum` (24) payload:** `variant_count` vint (`1..=65536`), then per variant a non-empty unique name (`[len vint][UTF-8]`) followed by its nested payload schema. A unit variant is the `null` schema (width 0, no payload bytes); a newtype variant is the payload type's schema; a named-field or tuple variant is a `struct` schema. Names live in the schema only; the wire identifies the variant by its index. The enum tag width is derived from the count: 1 byte for count <= 256, 2 bytes big-endian for 257..=65536. The 64-depth limit applies to the variant subtrees.
+
+**`enum` cell:** `[tag][chosen variant's payload cell]`. The payload cell follows the chosen variant's schema cell rule (fixed-width payload = its raw bytes, variable payload = its self-delimiting cell). A unit variant is the tag alone. A tag >= count is an error. A root document whose schema is `enum` is the enum cell bytes only: no flags byte, no presence bitmap, no regions. As a struct field, `enum` is variable-width (required = variable cell, no bitmap bit; optional = one presence-bitmap bit, absent = zero bytes).
+
+**`ref` (26):** vint id into the caller-declared schema vocabulary (`SchemaVocabs`, ids from 1, out of band). The encoder writes the root inline and may replace nested compound nodes with refs; the decoder resolves refs anywhere including a root ref and requires the declared scope; a ref expands to a finite tree; recursion is not expressible.
 
 ## 4. Map and array
 
@@ -176,7 +181,7 @@ The variant layer carries the okm value model's widthless shapes: `U8/U16/U32/U6
 A schema can embed self-describingly only at collection scope:
 
 ```text
-typed collection = [schema value: 00 + schema grammar (inline or kind 25 ref)]
+typed collection = [schema value: 00 + schema grammar (inline or kind 26 ref)]
                    [container kind byte: 0x01 array | 0x02 map]
                    [data area]
 ```
@@ -194,7 +199,7 @@ The Rust API exposes the array case as `TypedRecords { schema: Spec, rows }` (ro
 
 ## 9. Limits and refusals
 
-`MAX_DEPTH = 64` (schema tree, struct/list/map/variant nesting, ref expansion); at most 64 optional fields per struct; duplicate struct field names, duplicate resolved map keys, duplicate schema-vocabulary entries refused; non-minimal vints refused; payload lengths must be consumed exactly (trailing bytes refused); unknown variant types refused by whole-value decode (skippable by partial accessors); unknown vocab ids, id 0 in a map key, missing scope for id forms, unsupported wrapper parameters (bad vocab width, unknown `vint<W>` width), trailing bytes in a framed payload, and nesting past the cap are all errors.
+`MAX_DEPTH = 64` (schema tree, struct/list/map/variant nesting, ref expansion); at most 64 optional fields per struct; an enum has 1..=65536 non-empty unique variant names; duplicate struct field names, duplicate resolved map keys, duplicate schema-vocabulary entries refused; non-minimal vints refused; payload lengths must be consumed exactly (trailing bytes refused); unknown variant types refused by whole-value decode (skippable by partial accessors); unknown vocab ids, id 0 in a map key, missing scope for id forms, unsupported wrapper parameters (bad vocab width, unknown `vint<W>` width), trailing bytes in a framed payload, and nesting past the cap are all errors.
 
 ## 10. Worked bytes
 

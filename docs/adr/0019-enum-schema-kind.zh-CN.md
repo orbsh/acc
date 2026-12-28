@@ -2,7 +2,7 @@
 
 > **语言：** [English](0019-enum-schema-kind.md)（主版本） · 中文
 
-**状态：** Proposed（2026-12-28）。
+**状态：** Accepted（2026-12-28）——已落地：`Spec::Enum`、kind 24（variant 25、ref 26）、`VERSION` 11、标签/单元格编解码、描述符/JSON 文本、`AccTyped` enum derive、`crates/acc/tests/enum_kind.rs`、`acc-wasm` 重建（`v0.11.0`）。
 **日期：** 2026-12-28
 
 ## 背景
@@ -17,7 +17,7 @@ typed 文档需要闭集变体 kind：schema 声明的变体表、由 schema 控
 
 1. **新 kind `enum` 放 24，变长 kind 重编号。** 定宽 kind 保持 0..17（`null` 0 … `offset` 17）。变长 kind 变为 18 `vint`、19 `str`、20 `bytes`、21 `list`、22 `map`、23 `struct`、24 `enum`、25 `variant`、26 `ref`。`variant` 24 → 25、`ref` 25 → 26；enum kind 与结构类 kind 相邻而不是塞在末尾。wire `VERSION` 10 → 11；不做兼容垫片，v10 帧按版本字节和重编号后的 kind 号直接拒收。
 
-2. **`Spec::Enum { variants: Vec<EnumVariant> }`、`EnumVariant { name: String, ty: Spec }`。** 变体数 1..=65536；变体名非空且唯一；每个变体的载荷是任意 `Spec`——unit 变体是 `Spec::Null`（宽度 0，无载荷字节），newtype 变体是载荷类型的 schema，命名或元组变体是 `Spec::Struct`（元组字段名为 `"0"`、`"1"`……）。变体名只存在于 schema；线上按索引识别变体。schema 的 64 层深度上限适用于变体子树。
+2. **`Spec::Enum { variants: Vec<EnumVariant> }`、`EnumVariant { name: String, ty: Spec }`。** 变体数 1..=65536；变体名非空且唯一；每个变体的载荷是任意 `Spec`——unit 变体是 `Spec::Null`（宽度 0，无载荷字节），newtype 变体是载荷类型的 schema，命名或元组变体是 `Spec::Struct`（命名字段保留原名；元组字段用 `f0`、`f1`……）。变体名只存在于 schema；线上按索引识别变体。schema 的 64 层深度上限适用于变体子树。
 
 3. **kind 24 的 schema 语法：** `variant_count` vint（1..=65536），随后每个变体 `[name len vint][UTF-8]` 加嵌套载荷 schema。标签宽度由变体数推出：count ≤ 256 为 1 字节，257..=65536 为 2 字节大端。标签是定宽大端无符号整数（沿用定宽 kind 规则）；`Options` 不改变它；标签 ≥ count 报错。
 
@@ -27,7 +27,7 @@ typed 文档需要闭集变体 kind：schema 声明的变体表、由 schema 控
 
 6. **周边表面。** `Spec::to_value` / `from_value` 把 enum 描述符拼成 `{"enum": [{"name": "...", "type": <descriptor>}, ...]}`；空表、重名、畸形条目拒收。`to_json_schema` 拒绝 `Spec::Enum`（接受的 JSON Schema 子集没有闭集带标签联合；`from_json_schema` 继续拒绝 `oneOf`/`enum`/`const`）。直接 JSON 文本把 enum 拼成只有一个键的对象，键是变体名、值是载荷（`{"Name": <payload>}`，unit 用 `{"Name": null}`）；未知、重复和多余键拒收。
 
-7. **`AccTyped` derive 支持 enum。** derive 接受 `Data::Enum`，为 enum 生成 `TypedCell` 与 `TypedDocument`（根文档就是 enum 单元格字节）；unit、newtype、命名字段、元组变体按决定 2 映射。泛型仍不支持；enum 上的 `#[acc(open)]` 是编译错误；`Option<E>` 字段按普通 optional 规则。字段类型映射通过 `TypedCell::typed_spec` 解析 enum 类型（得到 `Spec::Enum`）。`Options` 不影响 enum 标签。
+7. **`AccTyped` derive 支持 enum。** derive 接受 `Data::Enum`，为 enum 生成 `TypedCell` 与 `TypedDocument`（根文档就是 enum 单元格字节）；unit、newtype、命名字段、元组变体按决定 2 映射（元组字段成为 `Spec::Struct` 的 `f0`、`f1`……字段；enum 变体字段不能是 `Option<T>`，应把 enum 字段包成可选）。泛型仍不支持；enum 上的 `#[acc(open)]` 是编译错误；`Option<E>` 字段按普通 optional 规则。字段类型映射通过 `TypedCell::typed_spec` 解析 enum 类型（得到 `Spec::Enum`）。`Options` 不影响 enum 标签。
 
 8. **`AccWire` 不变。** 它声明层的 enum 编码（一个 `u8` 变体索引、`#[acc(packed)]` 位压缩标签）保持原样；新 kind 是 schema 驱动的对应物，服务于 `Spec`/`AccTyped` 文档。
 

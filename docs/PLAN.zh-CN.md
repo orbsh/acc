@@ -92,13 +92,14 @@
 
 ## Phase 13 —— enum schema kind 与整齐的 kind 编号（`VERSION` 11，ADR-0019）
 
-- [ ] schema kind 重编号：定宽 kind 0..17 不变；变长 kind 变为 18 `vint`、19 `str`、20 `bytes`、21 `list`、22 `map`、23 `struct`、24 `enum`、25 `variant`、26 `ref`；`VERSION` 10 → 11；kind 常量、schema 语法、wire 文档与夹具同步；旧 v10 帧拒收。
-- [ ] `Spec::Enum { variants: Vec<EnumVariant> }`、`EnumVariant { name, ty }`：schema 语法 kind 24 载荷 = `variant_count` vint（1..=65536）+ 每变体非空唯一名 + 嵌套载荷 schema（unit 用 `Spec::Null`）；深度上限 64 适用；描述符 `to_value`/`from_value` 拼 `{"enum": [{"name": ..., "type": ...}]}`；`to_json_schema` 拒绝 `Enum`；直接 JSON 文本用单键对象 `{"Name": <payload>}`（unit 用 `{"Name": null}`）。
-- [ ] 值编解码：enum 单元格 = 标签（count ≤ 256 为 1 字节，257..=65536 为 2 字节大端；标签 ≥ count 拒收）+ 所选变体的载荷单元格；unit 只有标签；根 enum 文档就是该单元格（无 flags/bitmap）；required 字段进变长格（flags bit 1，不占 bitmap 位）；optional 字段占共享 presence bitmap，absent 零字节；不含 enum 字段的结构体保持 v10 原字节。
-- [ ] `AccTyped` derive 支持 enum：`TypedCell` + `TypedDocument`；unit / newtype / 命名 / 元组变体（`Spec::Null`、载荷 schema、元组用数字字段名的 `Spec::Struct`）；字段类型映射解析出 `Spec::Enum`；泛型仍拒；enum 上的 `#[acc(open)]` 拒；`Option<E>` 字段可用；`Options` 不改标签。
-- [ ] 测试：kind 24 的 schema 字节；256/257 变体的标签宽度边界；标签 ≥ count 拒收；根 enum 文档布局对比字段 enum 的 flags/bitmap（required/optional present/absent）；unit/newtype/命名/元组往返；非 enum 结构体字节除 `VERSION` 外与 v10 相同；schema 词表引用与随机字段访问遇 enum 字段；描述符和 JSON 文本往返；JSON Schema 拒绝；`AccTyped` enum derive 测试；`cargo test --offline` 与 `cargo clippy --offline --all-targets` 全绿。
-- [ ] 文档同步：`docs/internals/wire-format.md` 的 kind 表（0..26）与 enum 单元格/标签规则、`docs/schema-descriptor.md`、README/README.zh-CN 的 schema kind 与声明面、模块文档；ADR-0019 状态 Accepted。
-- [ ] `crates/acc-wasm` 按 wire 11 重建并重新生成 Node golden；下游切换（okm、fluxen、reflux、prism、effector、各 binding）跟踪并发布 `v0.11.0`。
+- [x] schema kind 重编号：定宽 kind 0..17 不变；变长 kind 变为 18 `vint`、19 `str`、20 `bytes`、21 `list`、22 `map`、23 `struct`、24 `enum`、25 `variant`、26 `ref`；`VERSION` 10 → 11；kind 常量、schema 语法、wire 文档与夹具同步；旧 v10 帧拒收。
+- [x] `Spec::Enum { variants: Vec<EnumVariant> }`、`EnumVariant { name, ty }`：schema 语法 kind 24 载荷 = `variant_count` vint（1..=65536）+ 每变体非空唯一名 + 嵌套载荷 schema（unit 用 `Spec::Null`）；深度上限 64 适用；描述符 `to_value`/`from_value` 拼 `{"enum": [{"name": ..., "type": ...}]}`；`to_json_schema` 拒绝 `Enum`；直接 JSON 文本用单键对象 `{"Name": <payload>}`（unit 用 `{"Name": null}`）。
+- [x] 值编解码：enum 单元格 = 标签（count ≤ 256 为 1 字节，257..=65536 为 2 字节大端；标签 ≥ count 拒收）+ 所选变体的载荷单元格；unit 只有标签；根 enum 文档就是该单元格（无 flags/bitmap）；required 字段进变长格（flags bit 1，不占 bitmap 位）；optional 字段占共享 presence bitmap，absent 零字节；不含 enum 字段的结构体保持 v10 原字节。
+- [x] `AccTyped` derive 支持 enum：`TypedCell` + `TypedDocument`；unit / newtype / 命名 / 元组变体（`Spec::Null`、载荷 schema、元组字段用 `f0`、`f1`……的 `Spec::Struct`）；字段类型映射解析出 `Spec::Enum`；泛型仍拒；enum 上的 `#[acc(open)]` 拒；`Option<E>` 字段可用；`Options` 不改标签。
+- [x] 测试：kind 24 的 schema 字节；256/257 变体的标签宽度边界；标签 ≥ count 拒收；根 enum 文档布局对比字段 enum 的 flags/bitmap（required/optional present/absent）；unit/newtype/命名/元组往返；非 enum 结构体字节除 `VERSION` 外与 v10 相同；schema 词表引用与随机字段访问遇 enum 字段；描述符和 JSON 文本往返；JSON Schema 拒绝；`AccTyped` enum derive 测试；`cargo test --offline` 与 `cargo clippy --offline --all-targets` 全绿。
+- [x] 文档同步：`docs/internals/wire-format.md` 的 kind 表（0..26）与 enum 单元格/标签规则、`docs/schema-descriptor.md`、README/README.zh-CN 的 schema kind 与声明面、模块文档；ADR-0019 状态 Accepted。
+- [x] `crates/acc-wasm` 按 wire 11 重建并重新生成 Node golden；发布 `v0.11.0`。
+- [ ] 下游切换（okm、fluxen、reflux、prism、effector、各 binding）按跨仓清单执行；在消费仓跟踪。
 
 ## 阶段之外已落地
 

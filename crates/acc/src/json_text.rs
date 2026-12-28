@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 
 use crate::typed::{
     Field, Spec, decode_json_fixed_cell, encode_json_fixed_cell, fixed_width, is_variable,
-    json_to_native_spec, validate_spec,
+    json_to_native_spec, read_enum_tag, validate_spec, write_enum_tag,
 };
 use crate::{
     Error, MAX_DEPTH, Reader, V_ARRAY, V_BOOL, V_BYTES, V_F64, V_INT, V_MAP, V_NULL, V_STR, V_UINT,
@@ -353,6 +353,34 @@ fn parse_spec_cell(
             w.finish_payload_len(pos)?;
             Ok(())
         }
+        Spec::Enum { variants } => {
+            p.skip_ws();
+            p.expect(b'{')?;
+            p.skip_ws();
+            if p.peek() != Some(b'"') {
+                return Err(Error::Value(format!(
+                    "json text: expected an enum variant name at byte {}",
+                    p.pos
+                )));
+            }
+            let name = p.parse_string()?;
+            let index = variants
+                .iter()
+                .position(|variant| variant.name == name)
+                .ok_or_else(|| Error::Value(format!("enum: unknown variant {name:?}")))?;
+            write_enum_tag(w, index, variants.len())?;
+            p.skip_ws();
+            p.expect(b':')?;
+            parse_spec_cell(p, &variants[index].ty, w, depth + 1, vocab)?;
+            p.skip_ws();
+            match p.bump() {
+                Some(b'}') => Ok(()),
+                _ => Err(Error::Value(format!(
+                    "json text: an enum object needs exactly one variant key at byte {}",
+                    p.pos
+                ))),
+            }
+        }
         Spec::Variant => parse_value(p, w, vocab, depth),
         _ => Err(Error::Value("schema: not a variable-width kind".into())),
     }
@@ -633,6 +661,16 @@ fn decode_spec_cell(
             let mut pr = Reader::new(payload);
             decode_struct_doc(&mut pr, fields, *open, out, depth + 1, vocab)?;
             pr.finish()?;
+            Ok(())
+        }
+        Spec::Enum { variants } => {
+            let index = read_enum_tag(r, variants.len())?;
+            let variant = &variants[index];
+            out.push('{');
+            write_json_string(out, &variant.name);
+            out.push(':');
+            decode_spec_cell(r, &variant.ty, out, depth + 1, vocab)?;
+            out.push('}');
             Ok(())
         }
         Spec::Variant => decode_value(r, out, depth, vocab),

@@ -67,13 +67,16 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
             "AccTyped does not support generic types yet",
         ));
     }
+    let ident = &input.ident;
+    if let Data::Enum(data) = &input.data {
+        return derive_enum(input, data);
+    }
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new(
             input.span(),
-            "AccTyped supports structs only",
+            "AccTyped supports structs and enums only",
         ));
     };
-    let ident = &input.ident;
     let mut open = false;
     for attr in &input.attrs {
         if !attr.path().is_ident("acc") {
@@ -666,6 +669,417 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
     };
     Ok(impls)
+}
+
+struct EnumField {
+    name: String,
+    ty: Type,
+    access: TokenStream2,
+}
+
+fn option_field_error(ty: &Type) -> syn::Result<()> {
+    if option_inner(ty).is_some() {
+        return Err(syn::Error::new(
+            ty.span(),
+            "AccTyped enum variant fields cannot be Option<T>; wrap the enum field instead",
+        ));
+    }
+    Ok(())
+}
+
+fn derive_enum(input: &DeriveInput, data: &syn::DataEnum) -> syn::Result<TokenStream2> {
+    for attr in &input.attrs {
+        if !attr.path().is_ident("acc") {
+            continue;
+        }
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("open") {
+                Err(meta.error("AccTyped does not support #[acc(open)] on enums"))
+            } else {
+                Err(meta.error(
+                    "AccTyped takes only `#[acc(open)]`; encoding options go through `Options` (encode_typed_bytes_with / decode_typed_bytes_with, or Options::FIXED)",
+                ))
+            }
+        })?;
+    }
+    if data.variants.is_empty() {
+        return Err(syn::Error::new(
+            input.span(),
+            "AccTyped does not support an enum with no variants",
+        ));
+    }
+    if data.variants.len() > 65536 {
+        return Err(syn::Error::new(
+            input.span(),
+            "AccTyped supports at most 65536 enum variants",
+        ));
+    }
+    let ident = &input.ident;
+    let variant_count = data.variants.len();
+    let mut spec_variants: Vec<TokenStream2> = Vec::new();
+    let mut encode_arms: Vec<TokenStream2> = Vec::new();
+    let mut decode_arms: Vec<TokenStream2> = Vec::new();
+    for (index, variant) in data.variants.iter().enumerate() {
+        let vid = &variant.ident;
+        let vname = vid.to_string();
+        let index_lit = index;
+        match &variant.fields {
+            Fields::Unit => {
+                spec_variants.push(quote! {
+                    ::acc::EnumVariant {
+                        name: ::std::string::String::from(#vname),
+                        ty: ::acc::Spec::Null,
+                    }
+                });
+                encode_arms.push(quote! {
+                    Self::#vid => {
+                        ::acc::write_enum_tag(__w, #index_lit, #variant_count)?;
+                    }
+                });
+                decode_arms.push(quote! {
+                    #index_lit => ::core::result::Result::Ok(Self::#vid),
+                });
+            }
+            Fields::Unnamed(unnamed) if unnamed.unnamed.len() == 1 => {
+                let ty = &unnamed.unnamed[0].ty;
+                option_field_error(ty)?;
+                spec_variants.push(quote! {
+                    ::acc::EnumVariant {
+                        name: ::std::string::String::from(#vname),
+                        ty: <#ty as ::acc::TypedCell>::typed_spec(__opts),
+                    }
+                });
+                encode_arms.push(quote! {
+                    Self::#vid(__inner) => {
+                        ::acc::write_enum_tag(__w, #index_lit, #variant_count)?;
+                        <#ty as ::acc::TypedCell>::encode_typed_cell(
+                            __inner,
+                            __w,
+                            __opts,
+                            __depth + 1,
+                        )?;
+                    }
+                });
+                decode_arms.push(quote! {
+                    #index_lit => {
+                        let __inner = <#ty as ::acc::TypedCell>::decode_typed_cell(
+                            __r,
+                            __opts,
+                            __depth + 1,
+                        )?;
+                        ::core::result::Result::Ok(Self::#vid(__inner))
+                    }
+                });
+            }
+            Fields::Unnamed(unnamed) => {
+                let mut fields = Vec::new();
+                let mut pattern = Vec::new();
+                let mut construct = Vec::new();
+                for (i, f) in unnamed.unnamed.iter().enumerate() {
+                    option_field_error(&f.ty)?;
+                    let name = format!("f{i}");
+                    let local = format_ident!("__f{}", i);
+                    fields.push(EnumField {
+                        name: name.clone(),
+                        ty: f.ty.clone(),
+                        access: quote! { #local },
+                    });
+                    pattern.push(quote! { #local });
+                    construct.push(quote! { #local });
+                }
+                let EnumPayloadCode {
+                    spec: payload_spec,
+                    encode: payload_encode,
+                    decode: payload_decode,
+                } = enum_fields_code(&fields, &pattern, &construct, true)?;
+                spec_variants.push(quote! {
+                    ::acc::EnumVariant {
+                        name: ::std::string::String::from(#vname),
+                        ty: #payload_spec,
+                    }
+                });
+                encode_arms.push(quote! {
+                    Self::#vid(#(#pattern),*) => {
+                        ::acc::write_enum_tag(__w, #index_lit, #variant_count)?;
+                        #payload_encode
+                    }
+                });
+                decode_arms.push(quote! {
+                    #index_lit => {
+                        #payload_decode
+                        ::core::result::Result::Ok(Self::#vid(#(#construct),*))
+                    }
+                });
+            }
+            Fields::Named(named) => {
+                let mut fields = Vec::new();
+                let mut names = Vec::new();
+                for f in &named.named {
+                    let field_ident = f
+                        .ident
+                        .clone()
+                        .ok_or_else(|| syn::Error::new(f.span(), "missing field name"))?;
+                    option_field_error(&f.ty)?;
+                    let name = field_ident.to_string();
+                    fields.push(EnumField {
+                        name,
+                        ty: f.ty.clone(),
+                        access: quote! { #field_ident },
+                    });
+                    names.push(field_ident);
+                }
+                let pattern: Vec<TokenStream2> = names.iter().map(|n| quote! { #n }).collect();
+                let locals: Vec<TokenStream2> = (0..fields.len())
+                    .map(|i| {
+                        let local = format_ident!("__v{}", i);
+                        quote! { #local }
+                    })
+                    .collect();
+                let EnumPayloadCode {
+                    spec: payload_spec,
+                    encode: payload_encode,
+                    decode: payload_decode,
+                } = enum_fields_code(&fields, &pattern, &locals, false)?;
+                spec_variants.push(quote! {
+                    ::acc::EnumVariant {
+                        name: ::std::string::String::from(#vname),
+                        ty: #payload_spec,
+                    }
+                });
+                encode_arms.push(quote! {
+                    Self::#vid { #(#names),* } => {
+                        ::acc::write_enum_tag(__w, #index_lit, #variant_count)?;
+                        #payload_encode
+                    }
+                });
+                let construct_named: Vec<TokenStream2> = names
+                    .iter()
+                    .zip(locals.iter())
+                    .map(|(n, local)| quote! { #n: #local })
+                    .collect();
+                decode_arms.push(quote! {
+                    #index_lit => {
+                        #payload_decode
+                        ::core::result::Result::Ok(Self::#vid { #(#construct_named),* })
+                    }
+                });
+            }
+        }
+    }
+    let typed_spec = quote! {
+        ::acc::Spec::Enum {
+            variants: ::std::vec![ #(#spec_variants),* ],
+        }
+    };
+    Ok(quote! {
+        impl ::acc::TypedCell for #ident {
+            fn fixed_width(_opts: &::acc::Options) -> ::core::option::Option<usize> {
+                ::core::option::Option::None
+            }
+
+            fn typed_spec(__opts: &::acc::Options) -> ::acc::Spec {
+                #typed_spec
+            }
+
+            fn encode_typed_cell(
+                &self,
+                __w: &mut ::acc::Writer,
+                __opts: &::acc::Options,
+                __depth: usize,
+            ) -> ::core::result::Result<(), ::acc::Error> {
+                if __depth > ::acc::MAX_DEPTH {
+                    return ::core::result::Result::Err(::acc::Error::Value(
+                        ::std::format!("document: nesting exceeds {}", ::acc::MAX_DEPTH),
+                    ));
+                }
+                match self {
+                    #(#encode_arms)*
+                }
+                ::core::result::Result::Ok(())
+            }
+
+            fn decode_typed_cell(
+                __r: &mut ::acc::Reader<'_>,
+                __opts: &::acc::Options,
+                __depth: usize,
+            ) -> ::core::result::Result<Self, ::acc::Error> {
+                if __depth > ::acc::MAX_DEPTH {
+                    return ::core::result::Result::Err(::acc::Error::Value(
+                        ::std::format!("document: nesting exceeds {}", ::acc::MAX_DEPTH),
+                    ));
+                }
+                let __tag = ::acc::read_enum_tag(__r, #variant_count)?;
+                match __tag {
+                    #(#decode_arms)*
+                    _ => ::core::result::Result::Err(::acc::Error::Value(
+                        ::std::format!("enum: unexpected variant tag {__tag}"),
+                    )),
+                }
+            }
+        }
+
+        impl ::acc::TypedDocument for #ident {
+            fn typed_spec(__opts: &::acc::Options) -> ::acc::Spec {
+                <Self as ::acc::TypedCell>::typed_spec(__opts)
+            }
+
+            fn encode_typed_document(
+                &self,
+                __w: &mut ::acc::Writer,
+                __opts: &::acc::Options,
+                __depth: usize,
+            ) -> ::core::result::Result<(), ::acc::Error> {
+                <Self as ::acc::TypedCell>::encode_typed_cell(self, __w, __opts, __depth)
+            }
+
+            fn decode_typed_document(
+                __r: &mut ::acc::Reader<'_>,
+                __opts: &::acc::Options,
+                __depth: usize,
+            ) -> ::core::result::Result<Self, ::acc::Error> {
+                <Self as ::acc::TypedCell>::decode_typed_cell(__r, __opts, __depth)
+            }
+        }
+    })
+}
+
+struct EnumPayloadCode {
+    spec: TokenStream2,
+    encode: TokenStream2,
+    decode: TokenStream2,
+}
+
+fn enum_fields_code(
+    fields: &[EnumField],
+    pattern: &[TokenStream2],
+    locals: &[TokenStream2],
+    tuple_pattern: bool,
+) -> syn::Result<EnumPayloadCode> {
+    let _ = tuple_pattern;
+    let mut spec_fields: Vec<TokenStream2> = Vec::new();
+    let mut encode_fixed: Vec<TokenStream2> = Vec::new();
+    let mut encode_variable: Vec<TokenStream2> = Vec::new();
+    let mut has_variable_terms: Vec<TokenStream2> = Vec::new();
+    let mut decode_fixed: Vec<TokenStream2> = Vec::new();
+    let mut decode_variable: Vec<TokenStream2> = Vec::new();
+    let mut local_decls: Vec<TokenStream2> = Vec::new();
+    for (i, field) in fields.iter().enumerate() {
+        let name = &field.name;
+        let ty = &field.ty;
+        let access = &field.access;
+        spec_fields.push(quote! {
+            ::acc::Field {
+                name: ::std::string::String::from(#name),
+                ty: <#ty as ::acc::TypedCell>::typed_spec(__opts),
+                optional: false,
+            }
+        });
+        encode_fixed.push(quote! {
+            if <#ty as ::acc::TypedCell>::fixed_width(__opts).is_some() {
+                <#ty as ::acc::TypedCell>::encode_typed_cell(
+                    #access,
+                    __w,
+                    __opts,
+                    __depth + 1,
+                )?;
+            }
+        });
+        encode_variable.push(quote! {
+            if <#ty as ::acc::TypedCell>::fixed_width(__opts).is_none() {
+                <#ty as ::acc::TypedCell>::encode_typed_cell(
+                    #access,
+                    __w,
+                    __opts,
+                    __depth + 1,
+                )?;
+            }
+        });
+        has_variable_terms.push(quote! {
+            if <#ty as ::acc::TypedCell>::fixed_width(__opts).is_none() {
+                __flexible = true;
+            }
+        });
+        let local = &locals[i];
+        local_decls.push(quote! {
+            let mut #local: ::core::option::Option<#ty> = ::core::option::Option::None;
+        });
+        decode_fixed.push(quote! {
+            if <#ty as ::acc::TypedCell>::fixed_width(__opts).is_some() {
+                #local = ::core::option::Option::Some(
+                    <#ty as ::acc::TypedCell>::decode_typed_cell(
+                        &mut __pr,
+                        __opts,
+                        __depth + 1,
+                    )?,
+                );
+            }
+        });
+        decode_variable.push(quote! {
+            if <#ty as ::acc::TypedCell>::fixed_width(__opts).is_none() {
+                #local = ::core::option::Option::Some(
+                    <#ty as ::acc::TypedCell>::decode_typed_cell(
+                        &mut __pr,
+                        __opts,
+                        __depth + 1,
+                    )?,
+                );
+            }
+        });
+    }
+    let spec = quote! {
+        ::acc::Spec::Struct {
+            fields: ::std::vec![ #(#spec_fields),* ],
+            open: false,
+        }
+    };
+    let encode = quote! {
+        let __payload_pos = __w.reserve_payload_len();
+        let mut __flexible = false;
+        #(#has_variable_terms)*
+        #(#encode_fixed)*
+        if __flexible {
+            __w.put_u8(0b0000_0010);
+            #(#encode_variable)*
+        }
+        __w.finish_payload_len(__payload_pos)?;
+    };
+    let decode = quote! {
+        let __payload_len = __r.get_usize()?;
+        let __payload = __r.get_slice(__payload_len)?;
+        let mut __pr = ::acc::Reader::new(__payload);
+        #(#local_decls)*
+        #(#decode_fixed)*
+        let mut __flexible = false;
+        {
+            #(#has_variable_terms)*
+        }
+        if __flexible {
+            let __flags = __pr.get_u8()?;
+            if __flags != 0b0000_0010 {
+                return ::core::result::Result::Err(::acc::Error::Value(
+                    ::std::format!("document: unexpected flags byte {__flags:#04x}"),
+                ));
+            }
+            #(#decode_variable)*
+        }
+        __pr.finish()?;
+        #(
+            let #locals = match #locals {
+                ::core::option::Option::Some(__v) => __v,
+                ::core::option::Option::None => {
+                    return ::core::result::Result::Err(::acc::Error::Value(
+                        "missing field".to_string(),
+                    ));
+                }
+            };
+        )*
+    };
+    let _ = pattern;
+    Ok(EnumPayloadCode {
+        spec,
+        encode,
+        decode,
+    })
 }
 
 #[cfg(test)]

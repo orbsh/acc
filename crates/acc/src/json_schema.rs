@@ -109,6 +109,11 @@ fn schema_of(spec: &Spec, depth: usize) -> Result<Value, Error> {
             ("x-acc-len", Value::Uint(u64::from(*w))),
         ]),
         Spec::Str => object(vec![("type", Value::Str("string".into()))]),
+        Spec::Enum { .. } => {
+            return Err(Error::Value(
+                "json schema: a closed enum has no JSON Schema form in the accepted subset".into(),
+            ));
+        }
         Spec::Variant => Value::Bool(true),
         Spec::List(inner) => object(vec![
             ("type", Value::Str("array".into())),

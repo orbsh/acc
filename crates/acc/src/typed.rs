@@ -1,7 +1,7 @@
-//! Schema-bearing documents and typed collections for the v10 storage-first value model.
+//! Schema-bearing documents and typed collections for the wire-11 value model.
 //!
 //! A schema is a first-class acc value: tag 0 (`TAG_SCHEMA`) followed by the compact schema
-//! grammar (kinds 0..25, ADR-0014). A struct document is one byte string of ordered regions:
+//! grammar (kinds 0..26: ADR-0014 plus the closed `enum` kind of ADR-0019). A struct document is one byte string of ordered regions:
 //! fixed fields, flags byte, presence bitmap, optional fixed fields, root variant segment, and
 //! variable cells. A typed collection embeds its schema at the header and then the container
 //! kind byte and data area (`TypedRecords` is the array case over a struct schema).
@@ -42,8 +42,12 @@ pub(crate) const KIND_BYTES: u8 = 20;
 pub(crate) const KIND_LIST: u8 = 21;
 pub(crate) const KIND_MAP: u8 = 22;
 pub(crate) const KIND_STRUCT: u8 = 23;
-pub(crate) const KIND_VARIANT: u8 = 24;
-pub(crate) const KIND_REF: u8 = 25;
+pub(crate) const KIND_ENUM: u8 = 24;
+pub(crate) const KIND_VARIANT: u8 = 25;
+pub(crate) const KIND_REF: u8 = 26;
+
+/// The largest variant count an `enum` schema may declare (65536 needs a 2-byte tag).
+pub const MAX_ENUM_VARIANTS: usize = 65536;
 /// Bit 7 of a struct field's kind byte marks the field optional; the low 7 bits are the kind id.
 pub(crate) const OPTIONAL_BIT: u8 = 0x80;
 
@@ -56,6 +60,13 @@ pub struct Field {
     pub name: String,
     pub ty: Spec,
     pub optional: bool,
+}
+
+/// One variant of an `enum` schema: a non-empty unique name and a payload schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumVariant {
+    pub name: String,
+    pub ty: Spec,
 }
 
 /// A runtime type descriptor (schema kind, ADR-0014).
@@ -88,6 +99,11 @@ pub enum Spec {
     Struct {
         fields: Vec<Field>,
         open: bool,
+    },
+    /// Closed tagged union: an ordered, non-empty unique variant list; the wire
+    /// carries the variant tag followed by the selected variant's payload cell.
+    Enum {
+        variants: Vec<EnumVariant>,
     },
     /// Self-describing value layer (variant): schema-less value bytes.
     Variant,
@@ -133,6 +149,31 @@ impl Spec {
             Spec::Vint(w) => Value::Map(vec![("vint".into(), Value::Uint(u64::from(*w)))]),
             Spec::Str => Value::Str("str".into()),
             Spec::Bytes => Value::Str("bytes".into()),
+            Spec::Enum { variants } => {
+                if variants.is_empty() || variants.len() > MAX_ENUM_VARIANTS {
+                    return Err(Error::Value(format!(
+                        "schema: an enum needs 1..={MAX_ENUM_VARIANTS} variants"
+                    )));
+                }
+                let mut out = Vec::with_capacity(variants.len());
+                let mut seen = BTreeSet::new();
+                for v in variants {
+                    if v.name.is_empty() {
+                        return Err(Error::Value("schema: an enum variant needs a name".into()));
+                    }
+                    if !seen.insert(v.name.as_str()) {
+                        return Err(Error::Value(format!(
+                            "schema: duplicate enum variant name {:?}",
+                            v.name
+                        )));
+                    }
+                    out.push(Value::Map(vec![
+                        ("name".into(), Value::Str(v.name.clone())),
+                        ("type".into(), v.ty.to_value_at(depth + 1)?),
+                    ]));
+                }
+                Value::Map(vec![("enum".into(), Value::List(out))])
+            }
             Spec::Variant => Value::Str("variant".into()),
             Spec::List(inner) => Value::Map(vec![("list".into(), inner.to_value_at(depth + 1)?)]),
             Spec::Map(inner) => Value::Map(vec![("map".into(), inner.to_value_at(depth + 1)?)]),
@@ -241,6 +282,52 @@ impl Spec {
                             Error::Value("schema: \"offset\" base must be a signed integer".into())
                         })?;
                         Ok(Spec::Offset(base))
+                    }
+                    "enum" => {
+                        if open {
+                            return Err(Error::Value(
+                                "schema: an enum descriptor cannot carry \"open\"".into(),
+                            ));
+                        }
+                        let arr = body.as_list().ok_or_else(|| {
+                            Error::Value("schema: \"enum\" must be an array of variants".into())
+                        })?;
+                        let mut variants = Vec::with_capacity(arr.len());
+                        for item in arr {
+                            let obj = item.as_map().ok_or_else(|| {
+                                Error::Value("schema: an enum variant must be an object".into())
+                            })?;
+                            let mut name = None;
+                            let mut ty = None;
+                            for (k, val) in obj {
+                                match k.as_str() {
+                                    "name" => {
+                                        let s = val.as_str().ok_or_else(|| {
+                                            Error::Value(
+                                                "schema: a variant name must be a string".into(),
+                                            )
+                                        })?;
+                                        name = Some(s.to_string());
+                                    }
+                                    "type" => ty = Some(Spec::from_value_at(val, depth + 1)?),
+                                    other => {
+                                        return Err(Error::Value(format!(
+                                            "schema: unknown variant key {other:?}"
+                                        )));
+                                    }
+                                }
+                            }
+                            let name = name.ok_or_else(|| {
+                                Error::Value("schema: a variant is missing \"name\"".into())
+                            })?;
+                            let ty = ty.ok_or_else(|| {
+                                Error::Value("schema: a variant is missing \"type\"".into())
+                            })?;
+                            variants.push(EnumVariant { name, ty });
+                        }
+                        let spec = Spec::Enum { variants };
+                        validate_spec_at(&spec, depth)?;
+                        Ok(spec)
                     }
                     "struct" => {
                         let arr = body.as_list().ok_or_else(|| {
@@ -388,6 +475,28 @@ fn validate_spec_at(spec: &Spec, depth: usize) -> Result<(), Error> {
             }
             Ok(())
         }
+        Spec::Enum { variants } => {
+            if variants.is_empty() || variants.len() > MAX_ENUM_VARIANTS {
+                return Err(Error::Value(format!(
+                    "schema: an enum needs 1..={MAX_ENUM_VARIANTS} variants (got {})",
+                    variants.len()
+                )));
+            }
+            let mut seen = BTreeSet::new();
+            for v in variants {
+                if v.name.is_empty() {
+                    return Err(Error::Value("schema: an enum variant needs a name".into()));
+                }
+                if !seen.insert(v.name.as_str()) {
+                    return Err(Error::Value(format!(
+                        "schema: duplicate enum variant name {:?}",
+                        v.name
+                    )));
+                }
+                validate_spec_at(&v.ty, depth + 1)?;
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -397,6 +506,13 @@ pub(crate) fn spec_depth(spec: &Spec) -> usize {
         Spec::List(inner) | Spec::Map(inner) => 1 + spec_depth(inner),
         Spec::Struct { fields, .. } => {
             1 + fields.iter().map(|f| spec_depth(&f.ty)).max().unwrap_or(0)
+        }
+        Spec::Enum { variants } => {
+            1 + variants
+                .iter()
+                .map(|v| spec_depth(&v.ty))
+                .max()
+                .unwrap_or(0)
         }
         _ => 1,
     }
@@ -418,6 +534,7 @@ pub(crate) fn fixed_width(spec: &Spec) -> Option<usize> {
         | Spec::List(_)
         | Spec::Map(_)
         | Spec::Struct { .. }
+        | Spec::Enum { .. }
         | Spec::Variant => None,
     }
 }
@@ -452,12 +569,16 @@ fn kind_id(spec: &Spec) -> u8 {
         Spec::List(_) => KIND_LIST,
         Spec::Map(_) => KIND_MAP,
         Spec::Struct { .. } => KIND_STRUCT,
+        Spec::Enum { .. } => KIND_ENUM,
         Spec::Variant => KIND_VARIANT,
     }
 }
 
 fn is_compound(spec: &Spec) -> bool {
-    matches!(spec, Spec::List(_) | Spec::Map(_) | Spec::Struct { .. })
+    matches!(
+        spec,
+        Spec::List(_) | Spec::Map(_) | Spec::Struct { .. } | Spec::Enum { .. }
+    )
 }
 
 impl Encode for Spec {
@@ -497,7 +618,7 @@ impl Spec {
         write_spec(self, false, w, 1, Some(vocab), false)
     }
 
-    /// Decode a schema that may contain references (kind 25), resolving them in the declared
+    /// Decode a schema that may contain references (kind 26), resolving them in the declared
     /// schema-vocabulary scope.
     pub fn decode_with_schema_vocab(
         r: &mut Reader<'_>,
@@ -580,6 +701,14 @@ fn write_spec(
             for f in fields {
                 w.put_str(&f.name);
                 write_spec(&f.ty, f.optional, w, depth + 1, schemas, true)?;
+            }
+            Ok(())
+        }
+        Spec::Enum { variants } => {
+            w.put_usize(variants.len());
+            for v in variants {
+                w.put_str(&v.name);
+                write_spec(&v.ty, false, w, depth + 1, schemas, true)?;
             }
             Ok(())
         }
@@ -705,10 +834,34 @@ fn decode_schema_kind(
             check_fields(&fields)?;
             Spec::Struct { fields, open }
         }
+        KIND_ENUM => {
+            let count = r.get_usize()?;
+            if count == 0 || count > MAX_ENUM_VARIANTS {
+                return Err(Error::Value(format!(
+                    "schema: an enum needs 1..={MAX_ENUM_VARIANTS} variants (got {count})"
+                )));
+            }
+            let mut variants = Vec::with_capacity(count.min(r.remaining()));
+            let mut seen = BTreeSet::new();
+            for _ in 0..count {
+                let name = r.get_str()?;
+                if name.is_empty() {
+                    return Err(Error::Value("schema: an enum variant needs a name".into()));
+                }
+                if !seen.insert(name.clone()) {
+                    return Err(Error::Value(format!(
+                        "schema: duplicate enum variant name {name:?}"
+                    )));
+                }
+                let ty = decode_schema_spec(r, depth + 1, schemas)?;
+                variants.push(EnumVariant { name, ty });
+            }
+            Spec::Enum { variants }
+        }
         KIND_VARIANT => Spec::Variant,
         KIND_REF => {
             let vocab = schemas.ok_or_else(|| {
-                Error::Value("schema references (kind 25) need a schema vocabulary scope".into())
+                Error::Value("schema references (kind 26) need a schema vocabulary scope".into())
             })?;
             let id = r.get_varint()?;
             if id == 0 {
@@ -741,6 +894,75 @@ fn decode_schema_kind(
 // ---------------------------------------------------------------------------------------------
 // Fixed-width and variable-width cells
 // ---------------------------------------------------------------------------------------------
+
+/// Number of bytes an enum variant tag occupies: 1 byte for up to 256 variants,
+/// 2 bytes big-endian for 257..=65536.
+pub fn enum_tag_width(variants: usize) -> usize {
+    if variants <= 256 { 1 } else { 2 }
+}
+
+/// Write a big-endian enum variant tag; refuses an out-of-range count or index.
+pub fn write_enum_tag(w: &mut Writer, index: usize, variants: usize) -> Result<(), Error> {
+    if variants == 0 || variants > MAX_ENUM_VARIANTS {
+        return Err(Error::Value(format!(
+            "enum: variant count {variants} outside 1..={MAX_ENUM_VARIANTS}"
+        )));
+    }
+    if index >= variants {
+        return Err(Error::Value(format!(
+            "enum: variant index {index} out of range for {variants} variants"
+        )));
+    }
+    if variants <= 256 {
+        w.put_u8(index as u8);
+    } else {
+        w.put_raw(&(index as u16).to_be_bytes());
+    }
+    Ok(())
+}
+
+/// Read a big-endian enum variant tag; refuses an out-of-range index.
+pub fn read_enum_tag(r: &mut Reader<'_>, variants: usize) -> Result<usize, Error> {
+    if variants == 0 || variants > MAX_ENUM_VARIANTS {
+        return Err(Error::Value(format!(
+            "enum: variant count {variants} outside 1..={MAX_ENUM_VARIANTS}"
+        )));
+    }
+    let index = if variants <= 256 {
+        usize::from(r.get_u8()?)
+    } else {
+        let bytes = r.get_slice(2)?;
+        let arr: [u8; 2] = bytes.try_into().map_err(|_| Error::Eof)?;
+        usize::from(u16::from_be_bytes(arr))
+    };
+    if index >= variants {
+        return Err(Error::Value(format!(
+            "enum: variant tag {index} out of range for {variants} variants"
+        )));
+    }
+    Ok(index)
+}
+
+fn enum_entry<'a>(
+    variants: &'a [EnumVariant],
+    value: &'a Value,
+) -> Result<(usize, &'a EnumVariant, &'a Value), Error> {
+    let Value::Map(pairs) = value else {
+        return Err(native_type_error("an object with one variant name", value));
+    };
+    if pairs.len() != 1 {
+        return Err(Error::Value(format!(
+            "enum: value must be an object with exactly one variant key, got {}",
+            pairs.len()
+        )));
+    }
+    let (name, payload) = &pairs[0];
+    let index = variants
+        .iter()
+        .position(|variant| variant.name == *name)
+        .ok_or_else(|| Error::Value(format!("enum: unknown variant {name:?}")))?;
+    Ok((index, &variants[index], payload))
+}
 
 pub(crate) fn encode_fixed_cell(spec: &Spec, value: &Value, w: &mut Writer) -> Result<(), Error> {
     match spec {
@@ -1217,6 +1439,11 @@ fn encoded_cell_len(
                 varint_len(n as u64) + n
             });
         }
+        Spec::Enum { variants } => {
+            let (_, variant, payload) = enum_entry(variants, value)?;
+            return Ok(enum_tag_width(variants.len())
+                + encoded_cell_len(&variant.ty, payload, depth + 1, vocab)?);
+        }
         Spec::Variant => return variant_total_len(value, depth, vocab),
         _ => return Err(Error::Value("schema: not a variable-width kind".into())),
     };
@@ -1319,6 +1546,11 @@ pub(crate) fn encode_cell(
             w.put_usize(doc_len);
             encode_document(fields, *open, value, w, depth + 1, vocab)
         }
+        Spec::Enum { variants } => {
+            let (index, variant, payload) = enum_entry(variants, value)?;
+            write_enum_tag(w, index, variants.len())?;
+            encode_cell(&variant.ty, payload, w, depth + 1, vocab)
+        }
         Spec::Variant => encode_variant(value, w, depth, vocab),
         _ => Err(Error::Value("schema: not a variable-width kind".into())),
     }
@@ -1406,6 +1638,12 @@ pub(crate) fn decode_cell(
             pr.finish()?;
             Ok(val)
         }
+        Spec::Enum { variants } => {
+            let index = read_enum_tag(r, variants.len())?;
+            let variant = &variants[index];
+            let payload = decode_cell(&variant.ty, r, depth + 1, vocab)?;
+            Ok(Value::Map(vec![(variant.name.clone(), payload)]))
+        }
         Spec::Variant => decode_variant(r, depth, vocab),
         _ => Err(Error::Value("schema: not a variable-width kind".into())),
     }
@@ -1428,6 +1666,10 @@ pub(crate) fn skip_cell(spec: &Spec, r: &mut Reader<'_>, depth: usize) -> Result
         Spec::Vint(_) => {
             let _ = r.get_varint()?;
             Ok(())
+        }
+        Spec::Enum { variants } => {
+            let index = read_enum_tag(r, variants.len())?;
+            skip_cell(&variants[index].ty, r, depth + 1)
         }
         Spec::Variant => skip_variant(r),
         _ => Err(Error::Value("schema: not a variable-width kind".into())),
@@ -1868,6 +2110,16 @@ pub(crate) fn json_to_native_spec(spec: &Spec, v: &Value) -> Result<Value, Error
             Value::Str(s) => Value::Bytes(parse_uuid_text(s)?),
             _ => return Err(Error::Value("expected a uuid string".into())),
         },
+        Spec::Enum { variants } => match v {
+            Value::Map(_) => {
+                let (_, variant, payload) = enum_entry(variants, v)?;
+                Value::Map(vec![(
+                    variant.name.clone(),
+                    json_to_native_spec(&variant.ty, payload)?,
+                )])
+            }
+            _ => return Err(Error::Value("expected an object for an enum".into())),
+        },
         Spec::Variant => json_to_variant_value(v)?,
         Spec::List(inner) => match v {
             Value::List(items) => {
@@ -1965,6 +2217,16 @@ pub(crate) fn native_to_json_spec(spec: &Spec, v: &Value) -> Result<Value, Error
         Spec::Uuid4 | Spec::Uuid7 => match v {
             Value::Bytes(b) => Value::Str(format_uuid_text(b)?),
             _ => return Err(native_type_error("uuid bytes", v)),
+        },
+        Spec::Enum { variants } => match v {
+            Value::Map(_) => {
+                let (_, variant, payload) = enum_entry(variants, v)?;
+                Value::Map(vec![(
+                    variant.name.clone(),
+                    native_to_json_spec(&variant.ty, payload)?,
+                )])
+            }
+            _ => return Err(native_type_error("object", v)),
         },
         Spec::Variant => variant_value_to_json(v)?,
         Spec::List(inner) => match v {

@@ -2,7 +2,7 @@
 
 > **语言：** [English](wire-format.md)（主版本） · 中文
 
-**状态：** 当前格式（`VERSION` 10：ADR-0014 存储优先值模型；已在 `crates/acc/src` 落地）的规范参考。本页是字节布局与编码规则的唯一出处；决策与理由在 [ADR-0014](../adr/0014-storage-first-value-model.zh-CN.md) 以及它吸收（0012、0013）和引用（0003、0006、0007、0008、0009、0011）的 ADR 里。
+**状态：** 当前格式（`VERSION` 11：ADR-0019 增加闭集 `enum` kind 并重排变长 kind；其中 ADR-0014 存储优先值模型不变；已在 `crates/acc/src` 落地）的规范参考。本页是字节布局与编码规则的唯一出处；决策与理由在 [ADR-0014](../adr/0014-storage-first-value-model.zh-CN.md) 以及它吸收（0012、0013）和引用（0003、0006、0007、0008、0009、0011）的 ADR 里。
 
 ## 1. 词汇与分层
 
@@ -74,14 +74,19 @@ kind 字节 0..127（bit 7 只在 struct 字段的 kind 字节里是可选项，
 | 21 | `list<T>` | 嵌套 schema `T` |
 | 22 | `map<V>` | 嵌套 schema `V`（键为字符串语义；§4） |
 | 23 | `struct` | 字段数 vint、struct flags 字节、然后字段 |
-| 24 | `variant` | 无 |
-| 25 | `ref` | schema 词表 id 为 vint（ADR-0007） |
+| 24 | `enum` | 变体数 vint，然后每变体 `[名字长 vint][UTF-8]` + 嵌套载荷 schema |
+| 25 | `variant` | 无 |
+| 26 | `ref` | schema 词表 id 为 vint（ADR-0007） |
 
-**定宽 kind** 是 0..17（null 宽 0；`vocab<W>` 宽 W；`quant` 宽 8；`offset` 宽 4；uuid 16；fixed_bytes N）。**变长 kind** 是 18..25（`vint`、`str`、`bytes`、`list`、`map`、`struct`、`variant`，以及展开后按目标 schema 的宽度分类的 `ref`）。
+**定宽 kind** 是 0..17（null 宽 0；`vocab<W>` 宽 W；`quant` 宽 8；`offset` 宽 4；uuid 16；fixed_bytes N）。**变长 kind** 是 18..26（`vint`、`str`、`bytes`、`list`、`map`、`struct`、`enum`、`variant`，以及展开后按目标 schema 的宽度分类的 `ref`）。
 
-**`struct` 载荷：** `field_count`（vint）、`struct_flags`（一字节：bit 0 = 该 schema 允许根 variant 段；bits 1..7 必须为 0），然后 `field_count` 个字段。一个字段 = 名字（`[len vint][UTF-8]`）、kind 字节（`optional 位 0x80 | kind id`）、再跟该 kind 的参数/嵌套 schema。限制：深度 64（`MAX_DEPTH`）、同 struct 内重复字段名拒收、每 struct 至多 64 个可选字段、宽度/参数必须合法。struct 至少需要一个声明字段；无 schema 的根用 `variant`（没有声明字段的 struct 拒收）。
+**`struct` 载荷：** `field_count`（vint）、`struct_flags`（一字节：bit 0 = 该 schema 允许根 variant 段；bits 1..7 必须为 0），然后 `field_count` 个字段。一个字段 = 名字（`[len vint][UTF-8]`）、kind 字节（`optional 位 0x80 | kind id`）、再跟该 kind 的参数/嵌套 schema。限制：深度 64（`MAX_DEPTH`）、同 struct 内重复字段名拒收、每 struct 至多 64 个可选字段、enum 的变体名 1..=65536 个且非空唯一、宽度/参数必须合法。struct 至少需要一个声明字段；无 schema 的根用 `variant`（没有声明字段的 struct 拒收）。
 
-**`ref`（25）：** vint id，指向调用方声明的 schema 词表（`SchemaVocabs`，id 从 1 起，带外）。编码器根保持内联，可把嵌套复合节点替换成 ref；解码器在任意位置解析 ref（含根 ref）并要求已声明作用域；ref 展开为有限树；不可递归。
+**`enum`（24）载荷：** `variant_count` vint（`1..=65536`），随后每变体一个非空唯一名字（`[len vint][UTF-8]`）加嵌套载荷 schema。unit 变体是 `null` schema（宽 0，无载荷字节）；newtype 变体是载荷类型的 schema；命名或元组变体是 `struct` schema。名字只在 schema；线上按索引识别变体。enum 标签宽度由数量推出：count <= 256 为 1 字节，257..=65536 为 2 字节大端。64 层上限适用于变体子树。
+
+**`enum` 单元格：** `[标签][所选变体的载荷单元格]`。载荷单元格按所选变体的 schema 单元格规则（定宽载荷写原始字节，变长载荷写自定界单元格）。unit 变体只有标签。标签 >= count 报错。根 schema 为 `enum` 的文档只有 enum 单元格字节：无 flags、无 presence bitmap、无分区。作为 struct 字段，`enum` 是变长 kind（required 进变长格、不占 bitmap 位；optional 占一位 presence bitmap，absent 零字节）。
+
+**`ref`（26）：** vint id，指向调用方声明的 schema 词表（`SchemaVocabs`，id 从 1 起，带外）。编码器根保持内联，可把嵌套复合节点替换成 ref；解码器在任意位置解析 ref（含根 ref）并要求已声明作用域；ref 展开为有限树；不可递归。
 
 ## 4. map 与 array
 
@@ -176,7 +181,7 @@ variant 层承载 okm 值模型的无宽度形状：`U8/U16/U32/U64` 展宽为 `
 schema 只能在集合粒度自描述地嵌入：
 
 ```text
-typed collection = [schema 值：00 + schema 语法（内联或 kind 25 ref）]
+typed collection = [schema 值：00 + schema 语法（内联或 kind 26 ref）]
                    [容器 kind 字节：0x01 array | 0x02 map]
                    [数据区]
 ```

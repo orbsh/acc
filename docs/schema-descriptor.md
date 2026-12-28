@@ -21,6 +21,8 @@ quant       := {"quant": P}
 offset      := {"offset": Base}
 vint        := {"vint": W}
 struct      := {"struct": [field, ...], "open": true?}
+enum        := {"enum": [variant, ...]}
+variant     := {"name": string, "type": descriptor}
 field       := {"name": string, "type": descriptor, "optional": true?}
 ```
 
@@ -53,15 +55,18 @@ A scalar descriptor is the JSON string in the first column. `to_value()` always 
 | `{"vint": W}` | `Spec::Vint(W)` | — | 18 | `u8` width, one of 2, 4, 8 |
 | `"str"` | `Spec::Str` | — | 19 | variable-length UTF-8 text |
 | `"bytes"` | `Spec::Bytes` | — | 20 | variable-length raw bytes; `{"bytes": N}` above is the fixed-width form, so the string and object forms are different kinds |
-| `"variant"` | `Spec::Variant` | `"dyn"` | 24 | schema-less variant value; this is the schema-less root |
+| `"variant"` | `Spec::Variant` | `"dyn"` | 25 | schema-less variant value; this is the schema-less root |
+| — | `Spec::Enum` (see below) | — | 24 | closed tagged union: 1..=65536 named variants with payload descriptors |
 | — | `Spec::Struct` (see below) | — | 23 | named fields in declaration order |
 | — | `Spec::List`, `Spec::Map` (see below) | — | 21, 22 | recursive compound descriptors |
 
-Wire kind 25 (`ref`) has no descriptor form: it is a schema-vocabulary reference created by an encoder at wire time, not a node of a concrete `Spec` tree. A descriptor writes the referenced subtree inline.
+Wire kind 26 (`ref`) has no descriptor form: it is a schema-vocabulary reference created by an encoder at wire time, not a node of a concrete `Spec` tree. A descriptor writes the referenced subtree inline.
 
 ## Compound descriptors
 
 `{"list": D}` is `Spec::List` of the element descriptor `D`; `{"map": V}` is `Spec::Map` keyed by strings with value descriptor `V`. The inner descriptor can be any descriptor, including another compound. `list<null>` is refused by schema validation: a zero-width element has no per-element bytes for the payload length to count.
+
+`{"enum": [{"name": "Unit", "type": "null"}, {"name": "Named", "type": {"struct": [...]}}, ...]}` is `Spec::Enum`: 1..=65536 variants, non-empty unique names, each with any payload descriptor (a unit variant uses `"null"`). `to_json_schema()` refuses an enum because the accepted JSON Schema subset has no closed tagged union.
 
 The wrapper objects take integer parameters of the types shown in the table (`vocab`, `quant` and `vint` must fit `u8`; `offset` must be a signed integer; `fixed_bytes` width must fit `usize`). Their width/range rules are the same when the schema is encoded for the wire.
 

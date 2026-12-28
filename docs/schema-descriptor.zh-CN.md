@@ -21,6 +21,8 @@ quant       := {"quant": P}
 offset      := {"offset": Base}
 vint        := {"vint": W}
 struct      := {"struct": [field, ...], "open": true?}
+enum        := {"enum": [variant, ...]}
+variant     := {"name": string, "type": descriptor}
 field       := {"name": string, "type": descriptor, "optional": true?}
 ```
 
@@ -53,15 +55,18 @@ field       := {"name": string, "type": descriptor, "optional": true?}
 | `{"vint": W}` | `Spec::Vint(W)` | — | 18 | `u8` 宽度，取值 2、4、8 |
 | `"str"` | `Spec::Str` | — | 19 | 变长 UTF-8 文本 |
 | `"bytes"` | `Spec::Bytes` | — | 20 | 变长原始字节；上面的 `{"bytes": N}` 是定宽形态，字符串与对象是不同 kind |
-| `"variant"` | `Spec::Variant` | `"dyn"` | 24 | 无 schema 的 variant 值；这就是无 schema 根 |
+| `"variant"` | `Spec::Variant` | `"dyn"` | 25 | 无 schema 的 variant 值；这就是无 schema 根 |
+| — | `Spec::Enum`（见下） | — | 24 | 闭集带标签联合：1..=65536 个命名变体，各带载荷描述符 |
 | — | `Spec::Struct`（见下） | — | 23 | 按声明顺序命名的字段 |
 | — | `Spec::List`、`Spec::Map`（见下） | — | 21、22 | 递归复合描述符 |
 
-线上 kind 25（`ref`）没有描述符形态：它是编码器在线上生成的 schema 词表引用，不是具体 `Spec` 树的节点。描述符把被引用的子树内联写出。
+线上 kind 26（`ref`）没有描述符形态：它是编码器在线上生成的 schema 词表引用，不是具体 `Spec` 树的节点。描述符把被引用的子树内联写出。
 
 ## 复合描述符
 
 `{"list": D}` 是元素描述符为 `D` 的 `Spec::List`；`{"map": V}` 是字符串键、值描述符为 `V` 的 `Spec::Map`。内层描述符可以是任意描述符，包括另一个复合描述符。`list<null>` 被 schema 校验拒收：零宽元素没有可被载荷长度计数的逐元素字节。
+
+`{"enum": [{"name": "Unit", "type": "null"}, {"name": "Named", "type": {"struct": [...]}}, ...]}` 是 `Spec::Enum`：1..=65536 个非空唯一名字的变体，各带任意载荷描述符（unit 变体用 `"null"`）。`to_json_schema()` 拒绝 enum，因为接受的 JSON Schema 子集没有闭集带标签联合。
 
 包装对象接收表中的整数参数（`vocab`、`quant`、`vint` 必须装进 `u8`；`offset` 必须是有符号整数；`fixed_bytes` 宽度必须装进 `usize`）。它们的宽度/范围规则与 schema 编码到线上时相同。
 

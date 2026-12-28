@@ -1,4 +1,4 @@
-//! Schema references through a caller-owned schema vocabulary (ADR-0007, v10 kind 25).
+//! Schema references through a caller-owned schema vocabulary (ADR-0007, v11 kind 26).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -89,8 +89,8 @@ fn nested_compound_schemas_reference_the_declared_vocabulary() {
     // 25 refs: 0x19 id and optional 0x99 id.
     assert_eq!(compressed[0], 0x00);
     assert_eq!(compressed[1], 0x17);
-    assert!(compressed.windows(2).any(|w| w == [0x19, 0x01]));
-    assert!(compressed.windows(2).any(|w| w == [0x99, 0x01]));
+    assert!(compressed.windows(2).any(|w| w == [0x1a, 0x01]));
+    assert!(compressed.windows(2).any(|w| w == [0x9a, 0x01]));
 
     let mut r = Reader::new(&compressed);
     let back = TypedRecords::decode_with_schema_vocab(&mut r, &schemas, VocabId(3))
@@ -157,7 +157,7 @@ fn unknown_ids_and_bad_refs_are_refused() {
     let mut schemas = SchemaVocabs::new();
     schemas.insert(SchemaVocab::from_specs(VocabId(2), [inner.clone()]).expect("table"));
 
-    for raw in [vec![0x00, 0x19, 0x09], vec![0x00, 0x19, 0x00]] {
+    for raw in [vec![0x00, 0x1a, 0x09], vec![0x00, 0x1a, 0x00]] {
         let mut r = Reader::new(&raw);
         assert!(
             Spec::decode_with_schema_vocab(&mut r, &schemas, VocabId(2)).is_err(),
@@ -165,13 +165,13 @@ fn unknown_ids_and_bad_refs_are_refused() {
         );
     }
 
-    let mut r = Reader::new(&[0x00, 0x19, 0x01]);
+    let mut r = Reader::new(&[0x00, 0x1a, 0x01]);
     assert_eq!(
         Spec::decode_with_schema_vocab(&mut r, &schemas, VocabId(2)).expect("root ref"),
         inner
     );
 
-    let mut r = Reader::new(&[0x00, 0x19, 0x01]);
+    let mut r = Reader::new(&[0x00, 0x1a, 0x01]);
     assert!(Spec::decode(&mut r).is_err());
 }
 
@@ -197,7 +197,7 @@ fn a_reference_may_not_push_the_expanded_schema_past_the_depth_cap() {
             .is_err()
     );
     // schema: 00 17 01 00(flags) 01 'a' 19 01
-    let raw = [0x00, 0x17, 0x01, 0x00, 0x01, b'a', 0x19, 0x01];
+    let raw = [0x00, 0x17, 0x01, 0x00, 0x01, b'a', 0x1a, 0x01];
     let mut r = Reader::new(&raw);
     assert!(TypedRecords::decode_with_schema_vocab(&mut r, &schemas, VocabId(5)).is_err());
 }
@@ -236,8 +236,8 @@ fn optional_and_required_refs_round_trip_all_kinds() {
         .encode_with_schema_vocab(&mut w, &schemas, VocabId(7))
         .expect("encode");
     let bytes = w.into_vec();
-    assert!(bytes.windows(2).any(|w| w == [0x19, 0x01]));
-    assert!(bytes.windows(2).any(|w| w == [0x99, 0x01]));
+    assert!(bytes.windows(2).any(|w| w == [0x1a, 0x01]));
+    assert!(bytes.windows(2).any(|w| w == [0x9a, 0x01]));
     let mut r = Reader::new(&bytes);
     let back =
         TypedRecords::decode_with_schema_vocab(&mut r, &schemas, VocabId(7)).expect("decode");

@@ -13,11 +13,14 @@
 //! * **Struct documents** — schema-driven records (`Spec::Struct`): ordered regions
 //!   (`fixed | flags | bitmap | optional fixed | root variant segment | variable cells`), cells
 //!   with no tag and no length (fixed width) or self-delimiting cells (variable width). Optional
-//!   fields ride a presence bitmap; an open root half is one variant value.
+//!   fields ride a presence bitmap; an open root half is one variant value. A closed `enum` kind
+//!   (kind 24, ADR-0019) is a schema-declared variant table: tag + selected payload cell, no flags
+//!   or bitmap at the root, variable-width as a field.
 //! * **Typed collections** — a schema-bearing homogeneous container: `[schema value][container
 //!   kind byte][data area]`; `TypedRecords` is the `array` case over a struct schema. A schema is
 //!   a first-class acc value: tag `TAG_SCHEMA = 0` followed by the compact schema grammar (kinds
-//!   0..25, kind 25 is a reference into a caller-owned [`SchemaVocab`]).
+//!   0..26, kind 24 is a closed `enum`, kind 26 is a reference into a caller-owned
+//!   [`SchemaVocab`]).
 //!
 //! A framed message on the wire is one version byte (`VERSION`) followed by the encoded value.
 //! `vint` is the unsigned prefix-monotonic variable integer (first-byte leading ones give the
@@ -61,20 +64,22 @@ pub use access::{
 };
 pub use schema_vocab::{SchemaVocab, SchemaVocabs};
 pub use typed::{
-    Field, IntEncoding, Options, Spec, TypedCell, TypedDocument, TypedOpenDocument, TypedRecords,
-    decode_typed_bytes, decode_typed_bytes_with, decode_typed_document_cell,
-    decode_typed_document_cell_with, decode_value_with_spec, encode_typed_bytes,
-    encode_typed_bytes_with, encode_typed_document_cell, encode_typed_document_cell_with,
-    encode_value_with_spec,
+    EnumVariant, Field, IntEncoding, MAX_ENUM_VARIANTS, Options, Spec, TypedCell, TypedDocument,
+    TypedOpenDocument, TypedRecords, decode_typed_bytes, decode_typed_bytes_with,
+    decode_typed_document_cell, decode_typed_document_cell_with, decode_value_with_spec,
+    encode_typed_bytes, encode_typed_bytes_with, encode_typed_document_cell,
+    encode_typed_document_cell_with, encode_value_with_spec, enum_tag_width, read_enum_tag,
+    write_enum_tag,
 };
 pub use value::Value;
 pub use vocab::{Vocab, VocabId, Vocabs};
 
 /// Wire format version: the first byte of every framed message (frames and uplink outflows).
-/// v10 is the ADR-0014 storage-first value model: schema kinds, variant head bytes, document
-/// regions, per-entry map keys and typed collections. Fluxen action-schema changes do not move
-/// this byte; fluxen owns its protocol version separately (fluxen ADR-0084).
-pub const VERSION: u8 = 10;
+/// v11 adds the closed `enum` schema kind at id 24 and renumbers the variable kinds (ADR-0019):
+/// 18 vint, 19 str, 20 bytes, 21 list, 22 map, 23 struct, 24 enum, 25 variant, 26 ref.
+/// Fluxen action-schema changes do not move this byte; fluxen owns its protocol version
+/// separately (fluxen ADR-0084).
+pub const VERSION: u8 = 11;
 
 /// Maximum nesting depth of a schema tree and of the values that follow it.
 pub const MAX_DEPTH: usize = 64;

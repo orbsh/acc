@@ -2,7 +2,7 @@
 
 > **Languages:** English (primary) · [中文](0019-enum-schema-kind.zh-CN.md)
 
-**Status:** Proposed (2026-12-28).
+**Status:** Accepted (2026-12-28) — landed: `Spec::Enum`, kind 24 (variant 25, ref 26), `VERSION` 11, tag/cell codec, descriptor/JSON text, `AccTyped` enum derive, `crates/acc/tests/enum_kind.rs`, `acc-wasm` rebuilt (`v0.11.0`).
 **Date:** 2026-12-28
 
 ## Context
@@ -17,7 +17,7 @@ A typed document needs a closed variant kind: a schema-declared variant table, a
 
 1. **New kind `enum` at id 24; variable kinds renumbered.** Fixed-width kinds stay 0..17 (`null` 0 … `offset` 17). Variable kinds become 18 `vint`, 19 `str`, 20 `bytes`, 21 `list`, 22 `map`, 23 `struct`, 24 `enum`, 25 `variant`, 26 `ref`. `variant` moves 24 → 25 and `ref` moves 25 → 26; the enum kind sits with the structural kinds instead of at the tail. Wire `VERSION` goes 10 → 11; there is no compatibility shim, v10 frames are rejected by the version byte and the renumbered IDs.
 
-2. **`Spec::Enum { variants: Vec<EnumVariant> }`, `EnumVariant { name: String, ty: Spec }`.** 1..=65536 variants; variant names are non-empty and unique; each variant's payload is any `Spec` — a unit variant is `Spec::Null` (width 0, no payload bytes), a newtype variant is the payload type's schema, a named-field or tuple variant is `Spec::Struct` (tuple fields named `"0"`, `"1"`, …). Variant names live in the schema only; the wire identifies a variant by index. The 64-depth schema limit applies to the variant subtrees.
+2. **`Spec::Enum { variants: Vec<EnumVariant> }`, `EnumVariant { name: String, ty: Spec }`.** 1..=65536 variants; variant names are non-empty and unique; each variant's payload is any `Spec` — a unit variant is `Spec::Null` (width 0, no payload bytes), a newtype variant is the payload type's schema, a named-field or tuple variant is `Spec::Struct` (named fields keep their names; tuple fields use `f0`, `f1`, …). Variant names live in the schema only; the wire identifies a variant by index. The 64-depth schema limit applies to the variant subtrees.
 
 3. **Schema grammar for kind 24:** `variant_count` vint (1..=65536), then per variant `[name len vint][UTF-8]` followed by the nested payload schema. The tag width is derived from the count: 1 byte for count ≤ 256, 2 bytes big-endian for count 257..=65536. Tags are fixed-width big-endian unsigned integers (the fixed-kind rule); no `Options` knob changes them; a tag ≥ count is an error.
 
@@ -27,7 +27,7 @@ A typed document needs a closed variant kind: a schema-declared variant table, a
 
 6. **Surfaces.** `Spec::to_value` / `from_value` spell the enum descriptor `{"enum": [{"name": "...", "type": <descriptor>}, ...]}`; empty, duplicate-name and malformed entries are refused. `to_json_schema` refuses `Spec::Enum` (the accepted JSON Schema subset has no closed tagged union; `from_json_schema` keeps refusing `oneOf`/`enum`/`const`). Direct JSON text spells an enum as one object with exactly the variant name as its key and the payload as its value (`{"Name": <payload>}`, unit `{"Name": null}`); unknown, duplicate and extra keys are refused.
 
-7. **`AccTyped` derive supports enums.** The derive accepts `Data::Enum` and generates `TypedCell` and `TypedDocument` for the enum (the root document is the enum cell bytes); unit, newtype, named-field and tuple variants map as in decision 2. Generics stay unsupported; `#[acc(open)]` on an enum is a compile error; `Option<E>` fields follow the ordinary optional rule. Type mapping for fields resolves an enum type through its `TypedCell::typed_spec` (`Spec::Enum`). `Options` does not affect enum tags.
+7. **`AccTyped` derive supports enums.** The derive accepts `Data::Enum` and generates `TypedCell` and `TypedDocument` for the enum (the root document is the enum cell bytes); unit, newtype, named-field and tuple variants map as in decision 2 (tuple fields become `Spec::Struct` fields `f0`, `f1`, …; enum variant fields cannot be `Option<T>`, wrap the enum field instead). Generics stay unsupported; `#[acc(open)]` on an enum is a compile error; `Option<E>` fields follow the ordinary optional rule. Type mapping for fields resolves an enum type through its `TypedCell::typed_spec` (`Spec::Enum`). `Options` does not affect enum tags.
 
 8. **`AccWire` is unchanged.** Its declared-layer enum encoding (one `u8` variant index, `#[acc(packed)]` bit-packed tags) stays as is; the new kind is the schema-driven counterpart and serves `Spec`/`AccTyped` documents.
 
