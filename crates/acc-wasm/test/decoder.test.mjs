@@ -13,9 +13,9 @@ const hex = (s) => Uint8Array.from(Buffer.from(s, "hex"));
 // Unframed generic value: {"a":1} (variant map, head 0x59 = payload 5, type 9).
 const VALUE = hex("590001611202");
 
-// Framed TypedRecords (VERSION 0x0b): schema struct {slot: str, price: u64}, rows a/1 and b/2.
+// Framed TypedRecords (VERSION 0x0c): schema struct {slot: str, price: u64}, rows a/1 and b/2.
 const TYPED = hex(
-  "0b0017020004736c6f74130570726963650501180b00000000000000010201610b0000000000000002020162",
+  "0c0017020004736c6f74130570726963650501180b00000000000000010201610b0000000000000002020162",
 );
 
 {
