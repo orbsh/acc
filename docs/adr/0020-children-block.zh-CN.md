@@ -25,7 +25,7 @@
 
 6. **JSON Schema 保持封闭。** `to_json_schema` 拒绝带子级块的 struct（接受的子集没有递归 `$ref`）；`from_json_schema` 永不产出它。递归节点的 JSON 边界以直接的 JSON text 为准。
 
-7. **`AccTyped` derive 不变。** 派生的 struct 保持 `children: None`；derive 还没有子级属性。`AccWire`（声明层，fluxen 的 `Accrete` 这类递归 Rust 类型本来就能用）不动。
+7. **`AccTyped` derive 不变；声明层在 descriptor 里标 children。** `AccTyped` 派生的 struct 保持 `children: None`，derive 还没有子级属性。`AccWire`（声明层，fluxen 的 `Accrete` 这类递归 Rust 类型本来就能用）线上字节不动：可选的 `#[acc(children)]` 字段属性把 `TypeDesc.children` 置为 `true`，descriptor dump（`desc_to_json`）为那个 struct 类型输出 `"children": true`，消费方读声明层词表就能知道哪个节点类型带 children 块，不用猜字段名。这个标志只在 descriptor 层，不动 `VERSION` 字节。
 
 ## 否决的方案
 

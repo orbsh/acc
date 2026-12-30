@@ -23,6 +23,7 @@ struct FieldInfo {
     option_inner: Option<Type>,
     skip_fn: Option<syn::ExprPath>,
     default_fn: Option<syn::ExprPath>,
+    children: bool,
 }
 
 fn parse_serde(attrs: &[Attribute]) -> syn::Result<SerdeInfo> {
@@ -115,6 +116,7 @@ fn build_field(
         option_inner: inner,
         skip_fn: info.skip_serializing_if,
         default_fn: info.default_fn,
+        children: field_is_children(attrs)?,
     })
 }
 
@@ -272,6 +274,23 @@ fn gen_decode_fields(
     }
 }
 
+/// A field marked `#[acc(children)]` is the struct's children block (ADR-0020).
+fn field_is_children(attrs: &[Attribute]) -> syn::Result<bool> {
+    let mut children = false;
+    for attr in attrs {
+        if !attr.path().is_ident("acc") {
+            continue;
+        }
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("children") {
+                children = true;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(children)
+}
+
 fn field_desc(f: &FieldInfo) -> TokenStream2 {
     let name = &f.name;
     let ty = &f.ty;
@@ -355,6 +374,7 @@ fn struct_impl(ident: &syn::Ident, fields: &Fields) -> syn::Result<TokenStream2>
                     static DESC: ::acc::TypeDesc = ::acc::TypeDesc {
                         name: stringify!(#ident),
                         is_enum: false,
+                        children: false,
                         fields: &[
                             ::acc::FieldDesc {
                                 name: "0",
@@ -399,6 +419,7 @@ fn struct_impl(ident: &syn::Ident, fields: &Fields) -> syn::Result<TokenStream2>
     };
     let decode_fields = gen_decode_fields(&fs, construct);
     let descs: Vec<TokenStream2> = fs.iter().map(field_desc).collect();
+    let children_flag = fs.iter().any(|f| f.children);
     Ok(quote! {
         impl ::acc::Fields for #ident {
             const OPTIONALS: usize = #m;
@@ -433,6 +454,7 @@ fn struct_impl(ident: &syn::Ident, fields: &Fields) -> syn::Result<TokenStream2>
                 static DESC: ::acc::TypeDesc = ::acc::TypeDesc {
                     name: stringify!(#ident),
                     is_enum: false,
+                    children: #children_flag,
                     fields: &[ #(#descs),* ],
                     variants: &[],
                 };
@@ -683,6 +705,7 @@ fn enum_impl(ident: &syn::Ident, data: &syn::DataEnum, packed: bool) -> syn::Res
                 static DESC: ::acc::TypeDesc = ::acc::TypeDesc {
                     name: stringify!(#ident),
                     is_enum: true,
+                    children: false,
                     fields: &[],
                     variants: &[ #(#variant_descs),* ],
                 };
@@ -818,6 +841,7 @@ fn packed_enum_impl(ident: &syn::Ident, data: &syn::DataEnum) -> syn::Result<Tok
                 static DESC: ::acc::TypeDesc = ::acc::TypeDesc {
                     name: stringify!(#ident),
                     is_enum: true,
+                    children: false,
                     fields: &[],
                     variants: &[ #(#variant_descs),* ],
                 };

@@ -23,7 +23,7 @@ Expressing children as an ordinary declared field has two problems. Its name is 
 
 6. **JSON Schema stays closed.** `to_json_schema` refuses a struct with a children block (its accepted subset has no recursive `$ref`); `from_json_schema` never produces one. Direct JSON text is the supported JSON boundary for recursive nodes.
 
-7. **`AccTyped` derive unchanged.** Derived structs keep `children: None`; the derive has no children attribute yet. `AccWire` (the declared layer, where recursive Rust types like fluxen's `Accrete` already work) is untouched.
+7. **`AccTyped` derive unchanged; the declared layer marks children in its descriptor.** Derived `AccTyped` structs keep `children: None` and the derive has no children attribute yet. `AccWire` (the declared layer, where recursive Rust types like fluxen's `Accrete` already work) is untouched on the wire: an optional `#[acc(children)]` field attribute sets `TypeDesc.children = true` and the descriptor dump (`desc_to_json`) emits `"children": true` for that struct type, so a consumer reading the declared-layer vocabulary can tell a children-bearing node type without guessing a field name. The flag is descriptor-only and moves no `VERSION` byte.
 
 ## Why not
 

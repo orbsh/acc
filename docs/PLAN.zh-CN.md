@@ -111,6 +111,8 @@
 - [x] 文档同步：ADR-0020（匿名嵌套说明；图边/邻接不需要块）、wire-format、schema-descriptor、README 双语孪生、ADR 索引。
 - [x] `crates/acc-wasm` 按 wire 12 重建，Node golden 更新；发布 `v0.12.0`。
 
+- [x] 声明层：`AccWire` struct 字段上的 `#[acc(children)]` 置 `TypeDesc.children`；`desc_to_json` 增 `"children": true`；线上字节不变；`crates/acc/tests/derive_roundtrip.rs` 锁定该标志；发布 `v0.12.1`。
+
 ## 阶段之外已落地
 
 - [x] Rust 直接 typed 编码：`AccTyped` 派生、`TypedCell` / `TypedDocument`、一字节乐观 `payload_len` 回填、文档级定宽/vint profile（ADR-0015）。

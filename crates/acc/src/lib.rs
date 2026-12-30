@@ -1498,6 +1498,9 @@ pub struct VariantDesc {
 pub struct TypeDesc {
     pub name: &'static str,
     pub is_enum: bool,
+    /// This struct type declares a children block (ADR-0020): one field is marked
+    /// `#[acc(children)]`, so the declared-layer dump can flag recursive node types.
+    pub children: bool,
     pub fields: &'static [FieldDesc],
     pub variants: &'static [VariantDesc],
 }
@@ -1584,6 +1587,9 @@ pub fn desc_to_json(d: &TypeDesc) -> Value {
             Value::Str(if d.is_enum { "enum" } else { "struct" }.into()),
         ),
     ];
+    if d.children {
+        m.push(("children".to_string(), Value::Bool(true)));
+    }
     if d.is_enum {
         let vs: Vec<Value> = d
             .variants

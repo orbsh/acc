@@ -115,6 +115,8 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 - [x] Docs synced: ADR-0020 (anonymous nesting note; graph edges/adjacency need no block), wire-format, schema-descriptor, README twins, ADR index.
 - [x] `crates/acc-wasm` rebuilt for wire 12, Node golden updated; release `v0.12.0`.
 
+- [x] Declared layer: `#[acc(children)]` on an `AccWire` struct field sets `TypeDesc.children`; `desc_to_json` adds `"children": true`; wire bytes unchanged; `crates/acc/tests/derive_roundtrip.rs` pins the flag; release `v0.12.1`.
+
 ## Landed outside the phases
 
 - [x] Direct Rust typed encoding: `AccTyped` derive, `TypedCell` / `TypedDocument`, optimistic one-byte `payload_len` backfill, and document-level fixed/vint profiles (ADR-0015).

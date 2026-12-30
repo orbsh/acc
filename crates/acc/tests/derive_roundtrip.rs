@@ -48,3 +48,27 @@ fn a_derived_struct_round_trips_through_a_frame() {
     let back = Row::decode(&mut r).expect("decode");
     assert_eq!(back, sparse);
 }
+
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize, acc_derive::AccWire, Default)]
+struct Node {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[acc(children)]
+    pub children: Option<Vec<String>>,
+}
+
+#[test]
+fn a_children_marked_field_sets_the_descriptor_flag() {
+    assert!(
+        Node::desc().children,
+        "the declared-layer dump flags the children block"
+    );
+    assert!(!Row::desc().children);
+    let node = Node {
+        label: "root".into(),
+        children: Some(vec!["kid".to_string()]),
+    };
+    let bytes = acc::encode_frame(&node).expect("encode");
+    let back: Node = acc::decode_frame(&bytes).expect("decode");
+    assert_eq!(back, node);
+}
