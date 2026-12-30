@@ -147,9 +147,14 @@ pub fn encode_json_with_spec<'a>(
     let mut w = Writer::new();
     parser.skip_ws();
     match spec {
-        Spec::Struct { fields, open } => {
-            let parts = parse_struct_parts(&mut parser, fields, *open, 1, vocab)?;
-            write_struct_doc(fields, *open, &parts, &mut w, vocab)?;
+        Spec::Struct {
+            fields,
+            open,
+            children,
+        } => {
+            let parts =
+                parse_struct_parts(&mut parser, fields, *open, children.as_deref(), 1, vocab)?;
+            write_struct_doc(fields, *open, children.as_deref(), &parts, &mut w, vocab)?;
         }
         _ => parse_spec_cell(&mut parser, spec, &mut w, 1, vocab)?,
     }
@@ -173,9 +178,19 @@ pub fn decode_json_with_spec(
     let mut r = Reader::new(bytes);
     let mut out = String::with_capacity(bytes.len().saturating_add(16));
     match spec {
-        Spec::Struct { fields, open } => {
-            decode_struct_doc(&mut r, fields, *open, &mut out, 1, vocab)?
-        }
+        Spec::Struct {
+            fields,
+            open,
+            children,
+        } => decode_struct_doc(
+            &mut r,
+            fields,
+            *open,
+            children.as_deref(),
+            &mut out,
+            1,
+            vocab,
+        )?,
         _ => decode_spec_cell(&mut r, spec, &mut out, 1, vocab)?,
     }
     r.finish()?;
@@ -346,10 +361,15 @@ fn parse_spec_cell(
             w.finish_payload_len(pos)?;
             Ok(())
         }
-        Spec::Struct { fields, open } => {
-            let parts = parse_struct_parts(p, fields, *open, depth + 1, vocab)?;
+        Spec::Struct {
+            fields,
+            open,
+            children,
+        } => {
+            let parts =
+                parse_struct_parts(p, fields, *open, children.as_deref(), depth + 1, vocab)?;
             let pos = w.reserve_payload_len();
-            write_struct_doc(fields, *open, &parts, w, vocab)?;
+            write_struct_doc(fields, *open, children.as_deref(), &parts, w, vocab)?;
             w.finish_payload_len(pos)?;
             Ok(())
         }
@@ -389,12 +409,14 @@ fn parse_spec_cell(
 struct StructParts {
     values: Vec<Option<Vec<u8>>>,
     open: Vec<(String, Vec<u8>)>,
+    children: Vec<Vec<u8>>,
 }
 
 fn parse_struct_parts(
     p: &mut Parser<'_>,
     fields: &[Field],
     open: bool,
+    children: Option<&str>,
     depth: usize,
     vocab: Option<&crate::Vocab>,
 ) -> Result<StructParts, Error> {
@@ -402,6 +424,7 @@ fn parse_struct_parts(
     p.expect(b'{')?;
     let mut values: Vec<Option<Vec<u8>>> = vec![None; fields.len()];
     let mut open_entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut child_docs: Vec<Vec<u8>> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     p.skip_ws();
     if p.peek() == Some(b'}') {
@@ -421,7 +444,34 @@ fn parse_struct_parts(
             }
             p.skip_ws();
             p.expect(b':')?;
-            if let Some(i) = fields.iter().position(|f| f.name == key) {
+            if children == Some(key.as_str()) {
+                p.skip_ws();
+                p.expect(b'[')?;
+                p.skip_ws();
+                if p.peek() == Some(b']') {
+                    p.pos += 1;
+                } else {
+                    loop {
+                        p.skip_ws();
+                        let parts =
+                            parse_struct_parts(p, fields, open, children, depth + 1, vocab)?;
+                        let mut tmp = Writer::new();
+                        write_struct_doc(fields, open, children, &parts, &mut tmp, vocab)?;
+                        child_docs.push(tmp.into_vec());
+                        p.skip_ws();
+                        match p.bump() {
+                            Some(b',') => continue,
+                            Some(b']') => break,
+                            _ => {
+                                return Err(Error::Value(format!(
+                                    "json text: expected ',' or ']' at byte {}",
+                                    p.pos
+                                )));
+                            }
+                        }
+                    }
+                }
+            } else if let Some(i) = fields.iter().position(|f| f.name == key) {
                 let mut tmp = Writer::new();
                 parse_spec_cell(p, &fields[i].ty, &mut tmp, depth + 1, vocab)?;
                 values[i] = Some(tmp.into_vec());
@@ -453,16 +503,19 @@ fn parse_struct_parts(
     Ok(StructParts {
         values,
         open: open_entries,
+        children: child_docs,
     })
 }
 
 fn write_struct_doc(
     fields: &[Field],
     open: bool,
+    children: Option<&str>,
     parts: &StructParts,
     w: &mut Writer,
     vocab: Option<&crate::Vocab>,
 ) -> Result<(), Error> {
+    let _ = children;
     for (i, f) in fields.iter().enumerate() {
         if !f.optional && fixed_width(&f.ty).is_some() {
             let bytes = parts.values[i]
@@ -499,13 +552,18 @@ fn write_struct_doc(
         }
     }
     let open_present = open && !parts.open.is_empty();
-    let flexible = optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
+    let children_present = !parts.children.is_empty();
+    let flexible = optional_count > 0
+        || fields.iter().any(|f| is_variable(&f.ty))
+        || open
+        || children.is_some();
     if !flexible {
         return Ok(());
     }
     let flags = u8::from(has_optional_present)
         | (u8::from(has_variable) << 1)
-        | (u8::from(open_present) << 2);
+        | (u8::from(open_present) << 2)
+        | (u8::from(children_present) << 3);
     w.put_u8(flags);
     if has_optional_present {
         crate::write_bits(w, present_bits, optional_count);
@@ -546,6 +604,13 @@ fn write_struct_doc(
                 .as_ref()
                 .ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
             w.put_raw(bytes);
+        }
+    }
+    if children_present {
+        let region: usize = parts.children.iter().map(Vec::len).sum();
+        w.put_usize(region);
+        for child in &parts.children {
+            w.put_raw(child);
         }
     }
     Ok(())
@@ -655,11 +720,23 @@ fn decode_spec_cell(
             out.push('}');
             Ok(())
         }
-        Spec::Struct { fields, open } => {
+        Spec::Struct {
+            fields,
+            open,
+            children,
+        } => {
             let len = r.get_usize()?;
             let payload = r.get_slice(len)?;
             let mut pr = Reader::new(payload);
-            decode_struct_doc(&mut pr, fields, *open, out, depth + 1, vocab)?;
+            decode_struct_doc(
+                &mut pr,
+                fields,
+                *open,
+                children.as_deref(),
+                out,
+                depth + 1,
+                vocab,
+            )?;
             pr.finish()?;
             Ok(())
         }
@@ -682,6 +759,7 @@ fn decode_struct_doc(
     r: &mut Reader<'_>,
     fields: &[Field],
     open: bool,
+    children: Option<&str>,
     out: &mut String,
     depth: usize,
     vocab: Option<&crate::Vocab>,
@@ -692,7 +770,10 @@ fn decode_struct_doc(
         )));
     }
     let optional_count = fields.iter().filter(|f| f.optional).count();
-    let flexible = optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
+    let flexible = optional_count > 0
+        || fields.iter().any(|f| is_variable(&f.ty))
+        || open
+        || children.is_some();
     let mut values: Vec<Option<String>> = vec![None; fields.len()];
     for (i, f) in fields.iter().enumerate() {
         if !f.optional && fixed_width(&f.ty).is_some() {
@@ -702,9 +783,10 @@ fn decode_struct_doc(
         }
     }
     let mut open_pairs: Vec<(String, String)> = Vec::new();
+    let mut children_out: Vec<String> = Vec::new();
     if flexible {
         let flags = r.get_u8()?;
-        if flags & 0b1111_1000 != 0 {
+        if flags & 0b1111_0000 != 0 {
             return Err(Error::Value(format!(
                 "document: flags byte has reserved bits set ({flags:#04x})"
             )));
@@ -712,9 +794,15 @@ fn decode_struct_doc(
         let bit0 = flags & 0b0000_0001 != 0;
         let bit1 = flags & 0b0000_0010 != 0;
         let bit2 = flags & 0b0000_0100 != 0;
+        let bit3 = flags & 0b0000_1000 != 0;
         if bit2 && !open {
             return Err(Error::Value(
                 "document: root variant segment present but the schema has no open half".into(),
+            ));
+        }
+        if bit3 && children.is_none() {
+            return Err(Error::Value(
+                "document: flags bit 3 set but the schema has no children block".into(),
             ));
         }
         let present_bits = if bit0 {
@@ -801,6 +889,22 @@ fn decode_struct_doc(
                 "document: flags bit 1 disagrees with the present variable fields".into(),
             ));
         }
+        if bit3 {
+            let len = r.get_usize()?;
+            let payload = r.get_slice(len)?;
+            let mut cr = Reader::new(payload);
+            while cr.remaining() > 0 {
+                let mut s = String::new();
+                decode_struct_doc(&mut cr, fields, open, children, &mut s, depth + 1, vocab)?;
+                children_out.push(s);
+            }
+            cr.finish()?;
+            if children_out.is_empty() {
+                return Err(Error::Value(
+                    "document: flags bit 3 set but the children block is empty".into(),
+                ));
+            }
+        }
     }
     let declared: HashSet<&str> = fields.iter().map(|f| f.name.as_str()).collect();
     for (key, _) in &open_pairs {
@@ -829,6 +933,21 @@ fn decode_struct_doc(
         write_json_string(out, &key);
         out.push(':');
         out.push_str(&value);
+    }
+    if !children_out.is_empty() {
+        let key = children.ok_or_else(|| Error::Value("children: schema mismatch".into()))?;
+        if !first {
+            out.push(',');
+        }
+        write_json_string(out, key);
+        out.push_str(":[");
+        for (i, child) in children_out.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(child);
+        }
+        out.push(']');
     }
     out.push('}');
     Ok(())
@@ -1532,6 +1651,7 @@ mod schema_text_tests {
                 field("g", Spec::Offset(100), false),
             ],
             open: false,
+            children: None,
         };
         let text = parity(
             &spec,
@@ -1557,6 +1677,7 @@ mod schema_text_tests {
         let spec = Spec::Struct {
             fields: vec![field("a", Spec::U32, false), field("b", Spec::Str, true)],
             open: true,
+            children: None,
         };
         let text = parity(
             &spec,
@@ -1578,6 +1699,7 @@ mod schema_text_tests {
                 field("name", Spec::Str, true),
             ],
             open: true,
+            children: None,
         };
         let spec = Spec::List(Box::new(inner.clone()));
         parity(&spec, r#"[{"id":1,"name":"a","tag":{"k":[1,2]}},{"id":2}]"#);
@@ -1596,6 +1718,7 @@ mod schema_text_tests {
         let spec = Spec::Struct {
             fields: vec![field("a", Spec::U32, false)],
             open: false,
+            children: None,
         };
         assert_eq!(
             encode_json_with_spec(&spec, owned.clone(), None).unwrap(),
@@ -1608,6 +1731,7 @@ mod schema_text_tests {
         let closed = Spec::Struct {
             fields: vec![field("a", Spec::U32, false)],
             open: false,
+            children: None,
         };
         assert!(encode_json_with_spec(&closed, r#"{"a":1,"x":2}"#, None).is_err());
         assert!(encode_json_with_spec(&closed, r#"{}"#, None).is_err());
@@ -1616,6 +1740,7 @@ mod schema_text_tests {
         let open = Spec::Struct {
             fields: vec![field("a", Spec::U32, false)],
             open: true,
+            children: None,
         };
         assert!(encode_json_with_spec(&open, r#"{"a":1,"x":1,"x":2}"#, None).is_err());
     }

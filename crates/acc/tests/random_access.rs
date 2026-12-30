@@ -29,6 +29,7 @@ fn schema() -> Spec {
             field("body", Spec::Variant, true),
         ],
         open: false,
+        children: None,
     }
 }
 
@@ -75,6 +76,7 @@ fn field_spans_expose_the_row_layout() {
     let plain = Spec::Struct {
         fields: vec![field("id", Spec::FixedBytes(2), false)],
         open: false,
+        children: None,
     };
     let bytes = encode_value_with_spec(&plain, &map(vec![("id", Value::Bytes(vec![9, 8]))]), None)
         .expect("encode");

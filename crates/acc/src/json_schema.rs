@@ -123,12 +123,21 @@ fn schema_of(spec: &Spec, depth: usize) -> Result<Value, Error> {
             ("type", Value::Str("object".into())),
             ("additionalProperties", schema_of(inner, depth + 1)?),
         ]),
-        Spec::Struct { fields, open } => {
+        Spec::Struct {
+            fields,
+            open,
+            children,
+        } => {
             if *open {
                 return Err(Error::Value(
                     "json schema: an open struct (root variant half) has no closed JSON Schema form"
                         .into(),
                 ));
+            }
+            if let Some(key) = children {
+                return Err(Error::Value(format!(
+                    "json schema: a struct with a children block ({key:?}) is recursive and has no JSON Schema form in the accepted subset"
+                )));
             }
             check_fields(fields)?;
             let mut props = Vec::with_capacity(fields.len());
@@ -449,6 +458,7 @@ fn spec_from_object_schema(map: &Value, depth: usize) -> Result<Spec, Error> {
         return Ok(Spec::Struct {
             fields,
             open: false,
+            children: None,
         });
     }
     check_keys(map, &["additionalProperties"])?;

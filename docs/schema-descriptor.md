@@ -20,13 +20,13 @@ vocab       := {"vocab": W}
 quant       := {"quant": P}
 offset      := {"offset": Base}
 vint        := {"vint": W}
-struct      := {"struct": [field, ...], "open": true?}
+struct      := {"struct": [field, ...], "open": true?, "children": string?}
 enum        := {"enum": [variant, ...]}
 variant     := {"name": string, "type": descriptor}
 field       := {"name": string, "type": descriptor, "optional": true?}
 ```
 
-A top-level descriptor is a string or an object. A compound object must contain exactly one structural key from the table below; any other key is refused (the only exception in the parser is the `open` flag, which belongs to a struct descriptor). There are no user-defined keys, no `$ref`, no `$defs` and no named-type section: a nested type is another inline descriptor.
+A top-level descriptor is a string or an object. A compound object must contain exactly one structural key from the table below; any other key is refused (the only exceptions in the parser are the `open` flag and the `children` boundary key, which belong to a struct descriptor). There are no user-defined keys, no `$ref`, no `$defs` and no named-type section: a nested type is another inline descriptor.
 
 ## Scalar descriptors
 
@@ -82,12 +82,13 @@ The wrapper objects take integer parameters of the types shown in the table (`vo
 }
 ```
 
-- `"struct"` must be a non-empty array of field objects.
+- `"struct"` must be an array of field objects; an empty array is accepted only when `"children"` is present.
 - Each field object accepts only `"name"`, `"type"` and `"optional"`. `"name"` (a string) and `"type"` (a descriptor) are required; `"optional"` is a boolean and defaults to `false`. Unknown keys, a missing name/type, or a non-object item is refused.
 - Field order is the array order. That order is the declaration order used by the schema and the wire layout; it is not sorted.
 - Field names must be unique within one struct. A struct has at most 64 optional fields (the presence bitmap is a `u64`).
 - `"open": true` allows the struct document's open root variant segment (extra keys at the root); it defaults to `false`, and a non-boolean value is refused. `to_value()` writes `"open": true` only when the flag is set.
-- A struct needs at least one declared field. A schema-less root is `"variant"`, not an empty struct.
+- `"children": "<key>"` declares a self-recursive children block (ADR-0020): a non-empty boundary key string naming the children array in `acc::Value` maps and JSON text objects (default `"children"`). A field with the same name is refused. The child node schema is this struct itself. `to_value()` writes the key only when the block is declared.
+- A struct needs at least one declared field unless it declares a children block. A schema-less root is `"variant"`, not an empty struct.
 - `"optional": true` is written by `to_value()` only for optional fields; required fields omit the key.
 
 The descriptor describes the `Spec` tree. A consumer can impose a further root requirement: for example `TypedRecords` requires its top-level schema to be a struct, and a consumer carrying a schema in a JSON action may require the same.
@@ -95,8 +96,8 @@ The descriptor describes the `Spec` tree. A consumer can impose a further root r
 ## Limits and errors
 
 - Nesting is limited to `MAX_DEPTH = 64` in both directions; exceeding it is an error.
-- `Spec::to_value()` refuses an invalid struct (no fields, duplicate names, more than 64 optional fields) and an over-depth tree.
-- `Spec::from_value()` refuses a top-level value that is neither a string nor an object, an unknown scalar or compound kind, an object that does not name exactly one kind, wrong parameter JSON types/ranges, malformed struct field objects, duplicate field names, an empty struct, and non-boolean `open`/`optional`.
+- `Spec::to_value()` refuses an invalid struct (no fields without children, duplicate names, a field colliding with the children key, more than 64 optional fields) and an over-depth tree.
+- `Spec::from_value()` refuses a top-level value that is neither a string nor an object, an unknown scalar or compound kind, an object that does not name exactly one kind, wrong parameter JSON types/ranges, malformed struct field objects, duplicate field names, an empty struct without children, `children` on a non-struct descriptor, and non-boolean `open`/`optional`.
 - Schema validation (the same rules used before wire encoding) also refuses `fixed_bytes` width 0, out-of-range `vocab`/`vint` widths and `list<null>`.
 
 ## Examples

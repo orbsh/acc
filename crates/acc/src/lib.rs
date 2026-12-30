@@ -64,12 +64,12 @@ pub use access::{
 };
 pub use schema_vocab::{SchemaVocab, SchemaVocabs};
 pub use typed::{
-    EnumVariant, Field, IntEncoding, MAX_ENUM_VARIANTS, Options, Spec, TypedCell, TypedDocument,
-    TypedOpenDocument, TypedRecords, decode_typed_bytes, decode_typed_bytes_with,
-    decode_typed_document_cell, decode_typed_document_cell_with, decode_value_with_spec,
-    encode_typed_bytes, encode_typed_bytes_with, encode_typed_document_cell,
-    encode_typed_document_cell_with, encode_value_with_spec, enum_tag_width, read_enum_tag,
-    write_enum_tag,
+    DEFAULT_CHILDREN_KEY, EnumVariant, Field, IntEncoding, MAX_ENUM_VARIANTS, Options, Spec,
+    TypedCell, TypedDocument, TypedOpenDocument, TypedRecords, decode_typed_bytes,
+    decode_typed_bytes_with, decode_typed_document_cell, decode_typed_document_cell_with,
+    decode_value_with_spec, encode_typed_bytes, encode_typed_bytes_with,
+    encode_typed_document_cell, encode_typed_document_cell_with, encode_value_with_spec,
+    enum_tag_width, read_enum_tag, write_enum_tag,
 };
 pub use value::Value;
 pub use vocab::{Vocab, VocabId, Vocabs};
@@ -77,9 +77,11 @@ pub use vocab::{Vocab, VocabId, Vocabs};
 /// Wire format version: the first byte of every framed message (frames and uplink outflows).
 /// v11 adds the closed `enum` schema kind at id 24 and renumbers the variable kinds (ADR-0019):
 /// 18 vint, 19 str, 20 bytes, 21 list, 22 map, 23 struct, 24 enum, 25 variant, 26 ref.
+/// v12 adds the struct children block (ADR-0020): struct schema flags bit 1 plus a boundary key
+/// name before the fields, and document flags bit 3 plus a trailing children region.
 /// Fluxen action-schema changes do not move this byte; fluxen owns its protocol version
 /// separately (fluxen ADR-0084).
-pub const VERSION: u8 = 11;
+pub const VERSION: u8 = 12;
 
 /// Maximum nesting depth of a schema tree and of the values that follow it.
 pub const MAX_DEPTH: usize = 64;

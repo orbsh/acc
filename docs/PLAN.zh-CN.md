@@ -101,6 +101,16 @@
 - [x] `crates/acc-wasm` 按 wire 11 重建并重新生成 Node golden；发布 `v0.11.0`。
 - [x] 下游切换：okm v0.6.6（含四个 binding 锁）、fluxen v0.9.3（含 DevTools 解码 wasm）、reflux v0.6.12、prism v0.6.1，effector/induction/gravity/skiff/ludifex 锁跟新；aura/krystallizer 锁跟新（gitignore）。
 
+## Phase 14 — struct children 块（`VERSION` 12，ADR-0020）
+
+- [x] `Spec::Struct { children: Option<String> }`、`Spec::node`、`DEFAULT_CHILDREN_KEY`；校验拒绝空键和与键同名的字段；只有带 children 块时才允许空字段列表。
+- [x] schema 语法：struct flags 位 1 + 边界键 `[len vint][UTF-8]` 位于字段之前；位 2..7 保留；解码器校验。
+- [x] 文档布局：带子级能力的 struct 恒为 flexible；flags 位 3 = children 在场；尾部区 `[payload_len vint][子文档...]`（每个子文档自定界、无逐子长度前缀）；位 3 置位但区为空拒收；深度受 `MAX_DEPTH` 限制。
+- [x] 边界：`Value` map 里以键为名的条目（`Value::List`）、JSON text 同键读写（默认 `children`，支持自定义键）、descriptor `"children": "<key>"`、JSON Schema 导出拒绝 children struct、`TypedRecords` 行保留该块、随机访问偏移不变。
+- [x] 测试：`crates/acc/tests/children.rs`；`cargo test --offline` 与 `cargo clippy --offline --all-targets` 全绿。
+- [x] 文档同步：ADR-0020（匿名嵌套说明；图边/邻接不需要块）、wire-format、schema-descriptor、README 双语孪生、ADR 索引。
+- [x] `crates/acc-wasm` 按 wire 12 重建，Node golden 更新；发布 `v0.12.0`。
+
 ## 阶段之外已落地
 
 - [x] Rust 直接 typed 编码：`AccTyped` 派生、`TypedCell` / `TypedDocument`、一字节乐观 `payload_len` 回填、文档级定宽/vint profile（ADR-0015）。

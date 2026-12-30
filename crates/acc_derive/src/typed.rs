@@ -593,6 +593,7 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     ::acc::Spec::Struct {
                         fields: ::std::vec![ #(#spec_fields),* ],
                         open: #spec_open,
+                        children: None,
                     }
                 }
 
@@ -622,6 +623,7 @@ pub fn derive_typed(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     ::acc::Spec::Struct {
                         fields: ::std::vec![ #(#spec_fields),* ],
                         open: #spec_open,
+                        children: None,
                     }
                 }
 
@@ -1030,6 +1032,7 @@ fn enum_fields_code(
         ::acc::Spec::Struct {
             fields: ::std::vec![ #(#spec_fields),* ],
             open: false,
+            children: None,
         }
     };
     let encode = quote! {

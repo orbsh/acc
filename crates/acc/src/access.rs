@@ -24,9 +24,13 @@ impl FieldSpan {
     }
 }
 
-fn struct_fields(spec: &Spec) -> Result<(&[Field], bool), Error> {
+fn struct_fields(spec: &Spec) -> Result<(&[Field], bool, Option<&str>), Error> {
     match spec {
-        Spec::Struct { fields, open } => Ok((fields.as_slice(), *open)),
+        Spec::Struct {
+            fields,
+            open,
+            children,
+        } => Ok((fields.as_slice(), *open, children.as_deref())),
         _ => Err(Error::Value(
             "random field access: the root schema must be a struct".into(),
         )),
@@ -47,14 +51,22 @@ struct Layout {
     variable_start: usize,
 }
 
-fn layout(fields: &[Field], open: bool, bytes: &[u8]) -> Result<Layout, Error> {
+fn layout(
+    fields: &[Field],
+    open: bool,
+    children: Option<&str>,
+    bytes: &[u8],
+) -> Result<Layout, Error> {
     let fixed_required_len = fields
         .iter()
         .filter(|f| !f.optional)
         .filter_map(|f| fixed_width(&f.ty))
         .sum::<usize>();
     let optional_count = fields.iter().filter(|f| f.optional).count();
-    let flexible = optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
+    let flexible = optional_count > 0
+        || fields.iter().any(|f| is_variable(&f.ty))
+        || open
+        || children.is_some();
     if !flexible {
         return Ok(Layout {
             flexible,
@@ -67,16 +79,22 @@ fn layout(fields: &[Field], open: bool, bytes: &[u8]) -> Result<Layout, Error> {
     let _ = r.get_slice(fixed_required_len)?;
     let flags_pos = r.position();
     let flags = r.get_u8()?;
-    if flags & 0b1111_1000 != 0 {
+    if flags & 0b1111_0000 != 0 {
         return Err(Error::Value(
             "random field access: flags byte has reserved bits set".into(),
         ));
     }
     let bit0 = flags & 1 != 0;
     let bit2 = flags & 4 != 0;
+    let bit3 = flags & 8 != 0;
     if bit2 && !open {
         return Err(Error::Value(
             "random field access: root variant bit set but the schema has no open half".into(),
+        ));
+    }
+    if bit3 && children.is_none() {
+        return Err(Error::Value(
+            "random field access: children bit set but the schema has no children block".into(),
         ));
     }
     let present_bits = if bit0 {
@@ -236,8 +254,8 @@ fn span_of(
 
 /// The byte span of top-level field `name` in a struct document. `None` means optional absent.
 pub fn field_span(spec: &Spec, bytes: &[u8], name: &str) -> Result<Option<FieldSpan>, Error> {
-    let (fields, open) = struct_fields(spec)?;
-    let l = layout(fields, open, bytes)?;
+    let (fields, open, children) = struct_fields(spec)?;
+    let l = layout(fields, open, children, bytes)?;
     span_of(fields, &l, bytes, name)
 }
 
@@ -248,7 +266,7 @@ pub fn decode_field(
     name: &str,
     vocab: Option<&Vocab>,
 ) -> Result<Option<super::Value>, Error> {
-    let (fields, _) = struct_fields(spec)?;
+    let (fields, _, _) = struct_fields(spec)?;
     let field = find_field(fields, name)?;
     let Some(span) = field_span(spec, bytes, name)? else {
         return Ok(None);
@@ -269,7 +287,7 @@ pub fn replace_field(
     value: &super::Value,
     vocab: Option<&Vocab>,
 ) -> Result<Vec<u8>, Error> {
-    let (fields, open) = struct_fields(spec)?;
+    let (fields, open, _) = struct_fields(spec)?;
     let _ = find_field(fields, name)?;
     let mut current = decode_value_with_spec(spec, bytes, vocab)?;
     let super::Value::Map(pairs) = &mut current else {
@@ -288,7 +306,7 @@ pub fn replace_field(
 
 /// Remove an optional top-level field. Returns `None` when the field was already absent.
 pub fn remove_field(spec: &Spec, bytes: &[u8], name: &str) -> Result<Option<Vec<u8>>, Error> {
-    let (fields, _) = struct_fields(spec)?;
+    let (fields, _, _) = struct_fields(spec)?;
     let field = find_field(fields, name)?;
     if !field.optional {
         return Err(Error::Value(format!(
@@ -317,7 +335,7 @@ pub fn write_field_in_place(
     value: &super::Value,
     vocab: Option<&Vocab>,
 ) -> Result<bool, Error> {
-    let (fields, _) = struct_fields(spec)?;
+    let (fields, _, _) = struct_fields(spec)?;
     let field = find_field(fields, name)?;
     let Some(span) = field_span(spec, bytes, name)? else {
         return Ok(false);

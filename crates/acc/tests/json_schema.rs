@@ -33,6 +33,7 @@ fn st(fields: Vec<Field>) -> Spec {
     Spec::Struct {
         fields,
         open: false,
+        children: None,
     }
 }
 
@@ -109,7 +110,7 @@ fn import_reads_order_required_and_optional_from_the_extensions() {
         "additionalProperties": false
     }));
     let spec = Spec::from_json_schema(&schema).expect("import");
-    let Spec::Struct { fields, open } = spec else {
+    let Spec::Struct { fields, open, .. } = spec else {
         panic!("expected struct");
     };
     assert!(!open);

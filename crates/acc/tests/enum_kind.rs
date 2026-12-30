@@ -57,6 +57,7 @@ fn a_schema_with_an_enum_round_trips_with_kind_24() {
             field("maybe", small_enum(), true),
         ],
         open: false,
+        children: None,
     };
     let mut w = Writer::new();
     spec.encode(&mut w).unwrap();
@@ -138,6 +139,7 @@ fn field_level_enums_ride_flags_and_the_presence_bitmap() {
             field("extra", small_enum(), true),
         ],
         open: false,
+        children: None,
     };
 
     // Optional enum absent: fixed id, flags = bit1 (variable present), required enum cell.
@@ -175,6 +177,7 @@ fn a_struct_without_an_enum_field_keeps_the_degenerate_fixed_layout() {
     let spec = Spec::Struct {
         fields: vec![field("a", Spec::U8, false), field("b", Spec::U16, false)],
         open: false,
+        children: None,
     };
     let value = Value::Map(vec![
         ("a".into(), Value::Uint(1)),
@@ -202,6 +205,7 @@ fn a_variant_payload_struct_cell_round_trips() {
                         field("label", Spec::Str, false),
                     ],
                     open: false,
+                    children: None,
                 },
             },
         ],
@@ -265,7 +269,12 @@ fn the_typed_derive_maps_enum_variants_to_an_enum_spec() {
     assert_eq!(names, vec!["Red", "Bright", "Named", "Tuple"]);
     assert_eq!(variants[0].ty, Spec::Null);
     assert_eq!(variants[1].ty, Spec::Vint(4));
-    let Spec::Struct { fields, open } = &variants[2].ty else {
+    let Spec::Struct {
+        fields,
+        open,
+        children: _,
+    } = &variants[2].ty
+    else {
         panic!("named variant must carry a struct payload");
     };
     assert!(!open);
@@ -321,6 +330,7 @@ fn an_enum_under_a_schema_vocab_ref_and_random_access_round_trips() {
             field("right", small_enum(), false),
         ],
         open: false,
+        children: None,
     };
     let enum_spec = small_enum();
     let mut schemas = SchemaVocabs::new();

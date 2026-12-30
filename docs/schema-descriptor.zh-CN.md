@@ -20,13 +20,13 @@ vocab       := {"vocab": W}
 quant       := {"quant": P}
 offset      := {"offset": Base}
 vint        := {"vint": W}
-struct      := {"struct": [field, ...], "open": true?}
+struct      := {"struct": [field, ...], "open": true?, "children": string?}
 enum        := {"enum": [variant, ...]}
 variant     := {"name": string, "type": descriptor}
 field       := {"name": string, "type": descriptor, "optional": true?}
 ```
 
-顶层描述符是字符串或对象。对象必须只含下表中的一个结构键；其他键一律拒收（解析器唯一的例外是 `open` 标志，它属于 struct 描述符）。没有自定义键、没有 `$ref`、没有 `$defs`、没有命名类型区：嵌套类型就是另一个内联描述符。
+顶层描述符是字符串或对象。对象必须只含下表中的一个结构键；其他键一律拒收（解析器唯一的例外是 `open` 标志和 `children` 边界键，它们属于 struct 描述符）。没有自定义键、没有 `$ref`、没有 `$defs`、没有命名类型区：嵌套类型就是另一个内联描述符。
 
 ## 标量描述符
 
@@ -82,12 +82,13 @@ field       := {"name": string, "type": descriptor, "optional": true?}
 }
 ```
 
-- `"struct"` 必须是非空字段对象数组。
+- `"struct"` 必须是字段对象数组；只有带 `"children"` 时才接受空数组。
 - 每个字段对象只接受 `"name"`、`"type"`、`"optional"`。`"name"`（字符串）和 `"type"`（描述符）必填；`"optional"` 是布尔，默认 `false`。未知键、缺 name/type、非对象项都拒收。
 - 字段顺序就是数组顺序。这个顺序是 schema 与线上布局使用的声明顺序，不排序。
 - 同一个 struct 内字段名必须唯一。一个 struct 至多 64 个 optional 字段（presence bitmap 是 `u64`）。
 - `"open": true` 允许 struct 文档的开放根 variant 段（根上额外的键）；默认 `false`，非布尔拒收。`to_value()` 只在置位时写 `"open": true`。
-- struct 至少要有一个声明的字段。无 schema 根用 `"variant"`，不是空 struct。
+- `"children": "<key>"` 声明自递归的 children 块（ADR-0020）：一个非空的边界键字符串，命名 `acc::Value` map 与 JSON text 对象里的子级数组（默认 `"children"`）。与键同名的字段拒收。子节点 schema 就是这个 struct 自己。`to_value()` 只在声明了该块时写这个键。
+- struct 至少要有一个声明字段，除非声明了 children 块。无 schema 根用 `"variant"`，不是空 struct。
 - `to_value()` 只对 optional 字段写 `"optional": true`；必填字段省略这个键。
 
 描述符描述的是 `Spec` 树。消费方可以追加根要求：例如 `TypedRecords` 要求顶层 schema 是 struct，在 JSON 动作里携带 schema 的消费方也可以要求同一件事。
@@ -95,8 +96,8 @@ field       := {"name": string, "type": descriptor, "optional": true?}
 ## 限制与错误
 
 - 两个方向的嵌套深度上限都是 `MAX_DEPTH = 64`；超出即错误。
-- `Spec::to_value()` 拒收无效 struct（没有字段、重复名字、超过 64 个 optional 字段）和超深树。
-- `Spec::from_value()` 拒收非字符串非对象的顶层值、未知标量或复合 kind、没有恰好命名一个 kind 的对象、参数 JSON 类型/范围错误、畸形 struct 字段对象、重复字段名、空 struct、非布尔的 `open`/`optional`。
+- `Spec::to_value()` 拒收无效 struct（无 children 时没有字段、重复名字、字段与 children 键冲突、超过 64 个 optional 字段）和超深树。
+- `Spec::from_value()` 拒收非字符串非对象的顶层值、未知标量或复合 kind、没有恰好命名一个 kind 的对象、参数 JSON 类型/范围错误、畸形 struct 字段对象、重复字段名、无 children 的空 struct、非 struct 描述符上的 `children`、非布尔的 `open`/`optional`。
 - schema 校验（线上编码前使用的同一套规则）还拒收 `fixed_bytes` 宽度 0、越界的 `vocab`/`vint` 宽度以及 `list<null>`。
 
 ## 示例

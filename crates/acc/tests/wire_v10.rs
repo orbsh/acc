@@ -110,6 +110,7 @@ fn schema_and_document_examples_match_the_wire_reference() {
     let spec = Spec::Struct {
         fields: vec![field("a", Spec::U32), opt_field("b", Spec::Str)],
         open: true,
+        children: None,
     };
     assert_eq!(
         schema_bytes(&spec),
@@ -139,6 +140,7 @@ fn open_root_half_round_trips_through_the_variant_map() {
     let spec = Spec::Struct {
         fields: vec![field("a", Spec::U32)],
         open: true,
+        children: None,
     };
     let value = map(vec![("a", Value::Uint(1)), ("x", Value::Str("y".into()))]);
     let bytes = encode_value_with_spec(&spec, &value, None).unwrap();
@@ -189,6 +191,7 @@ fn fixed_width_cells_are_big_endian_and_wrappers_round_trip() {
             field("u", Spec::Uuid4),
         ],
         open: false,
+        children: None,
     };
     let uuid = vec![7u8; 16];
     let value = map(vec![
@@ -250,6 +253,7 @@ fn schema_kinds_round_trip_every_v10_kind() {
         Spec::Struct {
             fields: vec![field("x", Spec::Variant)],
             open: true,
+            children: None,
         },
         Spec::Variant,
     ];
@@ -268,6 +272,7 @@ fn vint_schema_cell_round_trips_and_bounds_the_width() {
     let spec = Spec::Struct {
         fields: vec![field("v", Spec::Vint(2))],
         open: false,
+        children: None,
     };
     let value = map(vec![("v", Value::Uint(300))]);
     let bytes = encode_value_with_spec(&spec, &value, None).unwrap();
@@ -282,6 +287,7 @@ fn null_and_empty_struct_rules_are_enforced() {
     let empty = Spec::Struct {
         fields: vec![],
         open: false,
+        children: None,
     };
     assert!(schema_bytes_with_validation(&empty).is_err());
     // list<null> has no per-element width to count elements.
@@ -304,6 +310,7 @@ fn json_boundary_round_trips_wrappers() {
             field("b", Spec::FixedBytes(2)),
         ],
         open: false,
+        children: None,
     };
     let value = map(vec![
         ("s", Value::Str("hi".into())),

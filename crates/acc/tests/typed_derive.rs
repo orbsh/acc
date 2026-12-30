@@ -378,6 +378,7 @@ fn runtime_options_select_fixed_and_vint_layouts() {
             typed_field("label", Spec::Str, false),
         ],
         open: false,
+        children: None,
     };
     let expected_compact = Spec::Struct {
         fields: vec![
@@ -389,6 +390,7 @@ fn runtime_options_select_fixed_and_vint_layouts() {
             typed_field("inner", compact_inner, false),
         ],
         open: false,
+        children: None,
     };
     assert_eq!(OptionRow::typed_spec(&Options::COMPACT), expected_compact);
 
@@ -398,6 +400,7 @@ fn runtime_options_select_fixed_and_vint_layouts() {
             typed_field("label", Spec::Str, false),
         ],
         open: false,
+        children: None,
     };
     let expected_fixed = Spec::Struct {
         fields: vec![
@@ -409,6 +412,7 @@ fn runtime_options_select_fixed_and_vint_layouts() {
             typed_field("inner", fixed_inner, false),
         ],
         open: false,
+        children: None,
     };
     assert_eq!(OptionRow::typed_spec(&Options::FIXED), expected_fixed);
     assert_eq!(OptionRow::typed_spec(&Options::default()), expected_compact);

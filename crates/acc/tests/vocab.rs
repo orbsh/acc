@@ -16,6 +16,7 @@ fn st(fields: Vec<Field>) -> Spec {
     Spec::Struct {
         fields,
         open: false,
+        children: None,
     }
 }
 

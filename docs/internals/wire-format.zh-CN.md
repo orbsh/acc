@@ -80,7 +80,7 @@ kind 字节 0..127（bit 7 只在 struct 字段的 kind 字节里是可选项，
 
 **定宽 kind** 是 0..17（null 宽 0；`vocab<W>` 宽 W；`quant` 宽 8；`offset` 宽 4；uuid 16；fixed_bytes N）。**变长 kind** 是 18..26（`vint`、`str`、`bytes`、`list`、`map`、`struct`、`enum`、`variant`，以及展开后按目标 schema 的宽度分类的 `ref`）。
 
-**`struct` 载荷：** `field_count`（vint）、`struct_flags`（一字节：bit 0 = 该 schema 允许根 variant 段；bits 1..7 必须为 0），然后 `field_count` 个字段。一个字段 = 名字（`[len vint][UTF-8]`）、kind 字节（`optional 位 0x80 | kind id`）、再跟该 kind 的参数/嵌套 schema。限制：深度 64（`MAX_DEPTH`）、同 struct 内重复字段名拒收、每 struct 至多 64 个可选字段、enum 的变体名 1..=65536 个且非空唯一、宽度/参数必须合法。struct 至少需要一个声明字段；无 schema 的根用 `variant`（没有声明字段的 struct 拒收）。
+**`struct` 载荷：** `field_count`（vint）、`struct_flags`（一字节：bit 0 = 该 schema 允许根 variant 段；bit 1 = 该 schema 声明了 children 块；bits 2..7 必须为 0），bit 1 置位时紧跟 children 边界键（`[len vint][UTF-8]`，非空），然后 `field_count` 个字段。children 块的元素 schema 就是这个 struct 自己（自递归节点，ADR-0020）：子文档放在专门的区里，不会把同一个 schema 再写一遍。一个字段 = 名字（`[len vint][UTF-8]`）、kind 字节（`optional 位 0x80 | kind id`）、再跟该 kind 的参数/嵌套 schema。限制：深度 64（`MAX_DEPTH`）、同 struct 内重复字段名拒收、每 struct 至多 64 个可选字段、enum 的变体名 1..=65536 个且非空唯一、宽度/参数必须合法。声明了 children 块的 struct 可以没有声明字段；无 schema 的根用 `variant`（没有声明字段的 struct 拒收）。与 children 键同名的声明字段拒收。
 
 **`enum`（24）载荷：** `variant_count` vint（`1..=65536`），随后每变体一个非空唯一名字（`[len vint][UTF-8]`）加嵌套载荷 schema。unit 变体是 `null` schema（宽 0，无载荷字节）；newtype 变体是载荷类型的 schema；命名或元组变体是 `struct` schema。名字只在 schema；线上按索引识别变体。enum 标签宽度由数量推出：count <= 256 为 1 字节，257..=65536 为 2 字节大端。64 层上限适用于变体子树。
 
@@ -122,18 +122,22 @@ struct 根的文档（一个存储行，或嵌套 struct）是一串按固定顺
                    bit 0  有可选字段在场 -> 后跟存在位图
                    bit 1  变长区非空
                    bit 2  根 variant 段在场
-                   bits 3..7 必须为 0
+                   bit 3  children 块存在（非空）
+                   bits 4..7 必须为 0
 [存在位图]       ceil(可选字段数 / 8) 字节，LSB 在前；仅当 bit 0 置位
 [可选定宽]       存在着的可选定宽字段，声明序，原始字节
 [根 variant 段] 仅当 bit 2 置位时一个 variant 值
 [变长格]         存在着的变长字段，声明序，各自定界
+[children 块]    仅当 bit 3 置位：[payload_len vint][子文档...]，每个子文档都
+                 是同 schema 的文档（ADR-0020）
 ```
 
 规则：
 
-- **退化布局。** 定宽区可以为空（下一个存在的区域从字节 0 开始）。只有必填定宽字段的 struct 就是定宽区本身：无 flags 字节、无位图。根为 `variant` 的 schema（没有声明字段的表）就是那一个 variant 值的字节：无 flags、无位图、无区域。flags 字节只在 schema 有声明字段且灵活（有可选字段、变长字段或开放根半）时存在。根开放半只允许在 struct schema 的 bit 0 置位时出现；否则 flags bit 2 必须为 0。
+- **退化布局。** 定宽区可以为空（下一个存在的区域从字节 0 开始）。只有必填定宽字段的 struct 就是定宽区本身：无 flags 字节、无位图。根为 `variant` 的 schema（没有声明字段的表）就是那一个 variant 值的字节：无 flags、无位图、无区域。flags 字节只在 schema 有声明字段且灵活（有可选字段、变长字段、开放根半或 children 块）时存在。根开放半只允许在 struct schema 的 bit 0 置位时出现；否则 flags bit 2 必须为 0。children 块只允许在 struct schema 的 bit 1 置位时出现；否则 flags bit 3 必须为 0，且 bit 3 置位但 children 区为空是错误。
 - **定宽区与可选定宽。** 定宽字段偏移是 schema 常量：必填定宽字段宽度自字节 0 累加。可选定宽字段按存在者声明序打包；偏移由存在位图加 schema 宽度算出。缺席可选字段零字节。所有类别的可选字段（定宽、变长、`variant`）共用一个位图，按声明序，LSB 在前。
 - **根 variant 段。** 承载 struct 文档的开放半。默认在变长格之前：偏移靠 schema+位图算术（定宽宽度 + 在场可选定宽宽度），到达开放半不用读任何头，跳过靠它自己的头长度。放变长格之后是已记录的备选（两种都不需要区长度，因为变长格自定界；但后者每次打开开放半都要走一遍变长帧头）。原生 `acc::Value` API 把开放半表示成未声明字段的 variant map；解码出的根 variant 为 `Null` 表示开放半为空。
+- **children 块与普通字段的区别（匿名嵌套，ADR-0020）**。children 区不是字段：没有字段格、没有存在位图位、线上也没有名字——一个节点恰好拥有一个同 schema 的有序子列表，所以这个列表是匿名的、类型递归的。图的边没有这种形态：边是定形记录（`in`、`out`、`body`……），端点 id 是普通的声明字段，而 schema 驱动的格本来就是位置式的、没有逐行字段名，所以一条边就是普通 struct。节点的邻接表是普通的声明列表字段，不是 children 块。
 - **变长格。** 对声明序里每个必填或在场的变长字段（按位图位），格字节为：
 
 | 声明 kind | 格字节 |
@@ -188,7 +192,7 @@ typed collection = [schema 值：00 + schema 语法（内联或 kind 26 ref）]
 
 `array` 数据区是元素的 `list<schema>` 格编码（`[payload_len vint][元素格...]`）；`map` 数据区是带键条目的 `map<schema>` 格编码（键按 §4，值按该 schema）。一个 schema 管所有元素；`TypedRecords` 就是 `struct` schema 上的 array 情形（每行一份文档）。词表作用域（map-key 作用域，以及头是 `ref` 时的 schema 词表作用域）由调用方带外提供；线上不带表也不带作用域 id。
 
-Rust API 把 array 情形暴露为 `TypedRecords { schema: Spec, rows }`（行是按字段名索引的 `acc::Value` map，每列一个值；`Spec::structure` 或 `Spec::from_value` 构造 schema）；`map` 容器目前只有线格式语法，没有公开的 Rust 类型。`Records` 是无 schema 的 variant 层替代。存储文档通常**不带 schema**：表元数据持有它（okm 元数据面 / 声明），行是一份 struct 文档（§5）。不存在 `schema` 字段 kind；schema 不能出现在 variant 值里（类型 0 拒收），不能包含自身，schema 词表 ref 需要已声明作用域。
+Rust API 把 array 情形暴露为 `TypedRecords { schema: Spec, rows }`（行是按字段名索引的 `acc::Value` map，每列一个值；`Spec::structure` 或 `Spec::from_value` 构造 schema）；`map` 容器目前只有线格式语法，没有公开的 Rust 类型。`Records` 是无 schema 的 variant 层替代。存储文档通常**不带 schema**：表元数据持有它（okm 元数据面 / 声明），行是一份 struct 文档（§5）。不存在 `schema` 字段 kind；schema 不能出现在 variant 值里（类型 0 拒收），没有命名定义，schema 词表 ref 需要已声明作用域；唯一的递归是 struct 的 children 块，其子文档使用同一个 struct schema（ADR-0020）。
 
 ## 8. 词表规则
 

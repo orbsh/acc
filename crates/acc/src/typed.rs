@@ -46,6 +46,9 @@ pub(crate) const KIND_ENUM: u8 = 24;
 pub(crate) const KIND_VARIANT: u8 = 25;
 pub(crate) const KIND_REF: u8 = 26;
 
+/// The default boundary key name of a struct's child block.
+pub const DEFAULT_CHILDREN_KEY: &str = "children";
+
 /// The largest variant count an `enum` schema may declare (65536 needs a 2-byte tag).
 pub const MAX_ENUM_VARIANTS: usize = 65536;
 /// Bit 7 of a struct field's kind byte marks the field optional; the low 7 bits are the kind id.
@@ -95,10 +98,14 @@ pub enum Spec {
     Bytes,
     List(Box<Spec>),
     Map(Box<Spec>),
-    /// Named fields; `open` allows a root variant segment (the open half of okm's documents).
+    /// Named fields; `open` allows a root variant segment (the open half of okm's documents);
+    /// `children` names a dedicated ordered child block (the self-recursive node form): each child
+    /// is a document of this same struct schema and travels outside the field cells. The name is
+    /// the boundary key in `Value` maps and JSON text objects and must not collide with a field.
     Struct {
         fields: Vec<Field>,
         open: bool,
+        children: Option<String>,
     },
     /// Closed tagged union: an ordered, non-empty unique variant list; the wire
     /// carries the variant tag followed by the selected variant's payload cell.
@@ -115,6 +122,25 @@ impl Spec {
         Spec::Struct {
             fields,
             open: false,
+            children: None,
+        }
+    }
+
+    /// A struct whose document also carries an ordered child block of the same node schema.
+    /// `children` is the boundary key name (default [`DEFAULT_CHILDREN_KEY`]).
+    pub fn node(fields: Vec<Field>, name: impl Into<String>) -> Spec {
+        Spec::Struct {
+            fields,
+            open: false,
+            children: Some(name.into()),
+        }
+    }
+
+    /// Does this schema declare a child block? Returns its boundary key name.
+    pub fn children_key(&self) -> Option<&str> {
+        match self {
+            Spec::Struct { children, .. } => children.as_deref(),
+            _ => None,
         }
     }
 
@@ -177,8 +203,12 @@ impl Spec {
             Spec::Variant => Value::Str("variant".into()),
             Spec::List(inner) => Value::Map(vec![("list".into(), inner.to_value_at(depth + 1)?)]),
             Spec::Map(inner) => Value::Map(vec![("map".into(), inner.to_value_at(depth + 1)?)]),
-            Spec::Struct { fields, open } => {
-                validate_struct(fields, *open)?;
+            Spec::Struct {
+                fields,
+                open,
+                children,
+            } => {
+                validate_struct(fields, *open, children.as_deref())?;
                 let mut out = Vec::with_capacity(fields.len());
                 for f in fields {
                     let mut m = vec![
@@ -193,6 +223,9 @@ impl Spec {
                 let mut root = vec![("struct".into(), Value::List(out))];
                 if *open {
                     root.push(("open".into(), Value::Bool(true)));
+                }
+                if let Some(key) = children {
+                    root.push(("children".into(), Value::Str(key.clone())));
                 }
                 Value::Map(root)
             }
@@ -240,9 +273,23 @@ impl Spec {
                         return Err(Error::Value("schema: \"open\" must be a boolean".into()));
                     }
                 };
+                let children = match value_get(pairs, "children") {
+                    None => None,
+                    Some(Value::Str(s)) if !s.is_empty() => Some(s.clone()),
+                    Some(Value::Str(_)) => {
+                        return Err(Error::Value(
+                            "schema: a children block key cannot be empty".into(),
+                        ));
+                    }
+                    Some(_) => {
+                        return Err(Error::Value(
+                            "schema: \"children\" must be a string key name".into(),
+                        ));
+                    }
+                };
                 let structural: Vec<(&str, &Value)> = pairs
                     .iter()
-                    .filter(|(k, _)| k.as_str() != "open")
+                    .filter(|(k, _)| k.as_str() != "open" && k.as_str() != "children")
                     .map(|(k, v)| (k.as_str(), v))
                     .collect();
                 if structural.len() != 1 {
@@ -325,6 +372,11 @@ impl Spec {
                             })?;
                             variants.push(EnumVariant { name, ty });
                         }
+                        if children.is_some() {
+                            return Err(Error::Value(
+                                "schema: \"children\" is only valid on a struct descriptor".into(),
+                            ));
+                        }
                         let spec = Spec::Enum { variants };
                         validate_spec_at(&spec, depth)?;
                         Ok(spec)
@@ -374,7 +426,11 @@ impl Spec {
                             })?;
                             fields.push(Field { name, ty, optional });
                         }
-                        let spec = Spec::Struct { fields, open };
+                        let spec = Spec::Struct {
+                            fields,
+                            open,
+                            children,
+                        };
                         validate_spec(&spec)?;
                         Ok(spec)
                     }
@@ -416,14 +472,26 @@ pub(crate) fn check_fields(fields: &[Field]) -> Result<(), Error> {
     Ok(())
 }
 
-fn validate_struct(fields: &[Field], open: bool) -> Result<(), Error> {
-    if fields.is_empty() {
+fn validate_struct(fields: &[Field], open: bool, children: Option<&str>) -> Result<(), Error> {
+    if fields.is_empty() && children.is_none() {
         return Err(Error::Value(
             "schema: a struct needs at least one declared field; use variant for a schema-less root"
                 .into(),
         ));
     }
     let _ = open;
+    if let Some(key) = children {
+        if key.is_empty() {
+            return Err(Error::Value(
+                "schema: a children block needs a non-empty boundary key".into(),
+            ));
+        }
+        if fields.iter().any(|f| f.name == key) {
+            return Err(Error::Value(format!(
+                "schema: field {key:?} collides with the children block key"
+            )));
+        }
+    }
     check_fields(fields)
 }
 
@@ -468,8 +536,12 @@ fn validate_spec_at(spec: &Spec, depth: usize) -> Result<(), Error> {
             }
             validate_spec_at(inner, depth + 1)
         }
-        Spec::Struct { fields, open } => {
-            validate_struct(fields, *open)?;
+        Spec::Struct {
+            fields,
+            open,
+            children,
+        } => {
+            validate_struct(fields, *open, children.as_deref())?;
             for f in fields {
                 validate_spec_at(&f.ty, depth + 1)?;
             }
@@ -504,8 +576,11 @@ fn validate_spec_at(spec: &Spec, depth: usize) -> Result<(), Error> {
 pub(crate) fn spec_depth(spec: &Spec) -> usize {
     match spec {
         Spec::List(inner) | Spec::Map(inner) => 1 + spec_depth(inner),
-        Spec::Struct { fields, .. } => {
+        Spec::Struct {
+            fields, children, ..
+        } => {
             1 + fields.iter().map(|f| spec_depth(&f.ty)).max().unwrap_or(0)
+                + usize::from(children.is_some())
         }
         Spec::Enum { variants } => {
             1 + variants
@@ -694,10 +769,16 @@ fn write_spec(
         Spec::List(inner) | Spec::Map(inner) => {
             write_spec(inner, false, w, depth + 1, schemas, true)
         }
-        Spec::Struct { fields, open } => {
-            let _ = open;
+        Spec::Struct {
+            fields,
+            open,
+            children,
+        } => {
             w.put_usize(fields.len());
-            w.put_u8(u8::from(*open));
+            w.put_u8(u8::from(*open) | (u8::from(children.is_some()) << 1));
+            if let Some(key) = children {
+                w.put_str(key);
+            }
             for f in fields {
                 w.put_str(&f.name);
                 write_spec(&f.ty, f.optional, w, depth + 1, schemas, true)?;
@@ -812,27 +893,42 @@ fn decode_schema_kind(
         KIND_MAP => Spec::Map(Box::new(decode_schema_spec(r, depth + 1, schemas)?)),
         KIND_STRUCT => {
             let count = r.get_usize()?;
-            if count == 0 {
-                return Err(Error::Value(
-                    "schema: a struct needs at least one declared field; use variant for a schema-less root"
-                        .into(),
-                ));
-            }
             let flags = r.get_u8()?;
-            if flags & !0x01 != 0 {
+            if flags & !0x03 != 0 {
                 return Err(Error::Value(format!(
                     "schema: struct flags has reserved bits set ({flags:#04x})"
                 )));
             }
             let open = flags & 0x01 != 0;
+            let children = if flags & 0x02 != 0 {
+                let key = r.get_str()?;
+                if key.is_empty() {
+                    return Err(Error::Value(
+                        "schema: a children block needs a non-empty boundary key".into(),
+                    ));
+                }
+                Some(key)
+            } else {
+                None
+            };
+            if count == 0 && children.is_none() {
+                return Err(Error::Value(
+                    "schema: a struct needs at least one declared field; use variant for a schema-less root"
+                        .into(),
+                ));
+            }
             let mut fields = Vec::with_capacity(count.min(r.remaining()));
             for _ in 0..count {
                 let name = r.get_str()?;
                 let (ty, optional) = decode_schema_field_spec(r, depth + 1, schemas)?;
                 fields.push(Field { name, ty, optional });
             }
-            check_fields(&fields)?;
-            Spec::Struct { fields, open }
+            validate_struct(&fields, open, children.as_deref())?;
+            Spec::Struct {
+                fields,
+                open,
+                children,
+            }
         }
         KIND_ENUM => {
             let count = r.get_usize()?;
@@ -1215,6 +1311,7 @@ struct DocumentShape {
     has_optional_present: bool,
     has_variable: bool,
     open_present: bool,
+    children_present: bool,
     flexible: bool,
 }
 
@@ -1238,13 +1335,40 @@ fn check_unique_pairs_with(pairs: &[(String, Value)], what: &str) -> Result<(), 
     Ok(())
 }
 
+fn children_items<'a>(
+    key: &str,
+    pairs: &'a [(String, Value)],
+) -> Result<Option<&'a [Value]>, Error> {
+    let Some((_, v)) = pairs.iter().find(|(k, _)| k == key) else {
+        return Ok(None);
+    };
+    match v {
+        Value::List(items) if items.is_empty() => Ok(None),
+        Value::List(items) => {
+            for item in items {
+                if !matches!(item, Value::Map(_)) {
+                    return Err(Error::Value(
+                        "children: every child must be an object for the node struct".into(),
+                    ));
+                }
+            }
+            Ok(Some(items))
+        }
+        other => Err(native_type_error("an array for the children block", other)),
+    }
+}
+
 fn document_shape(
     fields: &[Field],
     open: bool,
+    children: Option<&str>,
     pairs: &[(String, Value)],
 ) -> Result<DocumentShape, Error> {
     check_unique_pairs_with(pairs, "duplicate field")?;
     for (k, _) in pairs {
+        if children == Some(k.as_str()) {
+            continue;
+        }
         if !open && !fields.iter().any(|f| f.name == *k) {
             return Err(Error::Value(format!("unknown field {k:?}")));
         }
@@ -1284,14 +1408,22 @@ fn document_shape(
     let open_present = open
         && pairs
             .iter()
-            .any(|(k, _)| !fields.iter().any(|f| f.name == *k));
-    let flexible = optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
+            .any(|(k, _)| children != Some(k.as_str()) && !fields.iter().any(|f| f.name == *k));
+    let children_present = match children {
+        Some(key) => children_items(key, pairs)?.is_some(),
+        None => false,
+    };
+    let flexible = optional_count > 0
+        || fields.iter().any(|f| is_variable(&f.ty))
+        || open
+        || children.is_some();
     Ok(DocumentShape {
         optional_count,
         present_bits,
         has_optional_present,
         has_variable,
         open_present,
+        children_present,
         flexible,
     })
 }
@@ -1299,6 +1431,7 @@ fn document_shape(
 fn document_payload_len(
     fields: &[Field],
     open: bool,
+    children: Option<&str>,
     value: &Value,
     depth: usize,
     vocab: Option<&Vocab>,
@@ -1311,7 +1444,7 @@ fn document_payload_len(
     let Value::Map(pairs) = value else {
         return Err(native_type_error("an object for a struct", value));
     };
-    let shape = document_shape(fields, open, pairs)?;
+    let shape = document_shape(fields, open, children, pairs)?;
     let mut len = 0usize;
     for f in fields {
         if !f.optional
@@ -1344,7 +1477,7 @@ fn document_payload_len(
         let mut open_len = 0usize;
         for (k, v) in pairs
             .iter()
-            .filter(|(k, _)| !fields.iter().any(|f| f.name == *k))
+            .filter(|(k, _)| children != Some(k.as_str()) && !fields.iter().any(|f| f.name == *k))
         {
             open_len += map_key_len(k, vocab);
             open_len += variant_total_len(v, depth + 1, vocab)?;
@@ -1368,6 +1501,21 @@ fn document_payload_len(
                 .ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
             len += encoded_cell_len(&f.ty, v, depth + 1, vocab)?;
         }
+    }
+    if shape.children_present {
+        let key = children.ok_or_else(|| Error::Value("children: schema mismatch".into()))?;
+        let kids = children_items(key, pairs)?.unwrap_or(&[]);
+        let mut region = 0usize;
+        for kid in kids {
+            let n = document_payload_len(fields, open, children, kid, depth + 1, vocab)?;
+            region = region
+                .checked_add(n)
+                .ok_or_else(|| Error::Value("document: length overflow".into()))?;
+        }
+        len = len
+            .checked_add(varint_len(region as u64))
+            .and_then(|l| l.checked_add(region))
+            .ok_or_else(|| Error::Value("document: length overflow".into()))?;
     }
     Ok(len)
 }
@@ -1433,9 +1581,20 @@ fn encoded_cell_len(
             }
             other => return Err(native_type_error("an object", other)),
         },
-        Spec::Struct { fields, open } => {
+        Spec::Struct {
+            fields,
+            open,
+            children,
+        } => {
             return Ok({
-                let n = document_payload_len(fields, *open, value, depth + 1, vocab)?;
+                let n = document_payload_len(
+                    fields,
+                    *open,
+                    children.as_deref(),
+                    value,
+                    depth + 1,
+                    vocab,
+                )?;
                 varint_len(n as u64) + n
             });
         }
@@ -1541,10 +1700,23 @@ pub(crate) fn encode_cell(
             }
             other => Err(native_type_error("an object", other)),
         },
-        Spec::Struct { fields, open } => {
-            let doc_len = document_payload_len(fields, *open, value, depth + 1, vocab)?;
+        Spec::Struct {
+            fields,
+            open,
+            children,
+        } => {
+            let doc_len =
+                document_payload_len(fields, *open, children.as_deref(), value, depth + 1, vocab)?;
             w.put_usize(doc_len);
-            encode_document(fields, *open, value, w, depth + 1, vocab)
+            encode_document(
+                fields,
+                *open,
+                children.as_deref(),
+                value,
+                w,
+                depth + 1,
+                vocab,
+            )
         }
         Spec::Enum { variants } => {
             let (index, variant, payload) = enum_entry(variants, value)?;
@@ -1630,11 +1802,22 @@ pub(crate) fn decode_cell(
             pr.finish()?;
             Ok(Value::Map(pairs))
         }
-        Spec::Struct { fields, open } => {
+        Spec::Struct {
+            fields,
+            open,
+            children,
+        } => {
             let len = r.get_usize()?;
             let payload = r.get_slice(len)?;
             let mut pr = Reader::new(payload);
-            let val = decode_document(fields, *open, &mut pr, depth + 1, vocab)?;
+            let val = decode_document(
+                fields,
+                *open,
+                children.as_deref(),
+                &mut pr,
+                depth + 1,
+                vocab,
+            )?;
             pr.finish()?;
             Ok(val)
         }
@@ -1681,6 +1864,7 @@ pub(crate) fn skip_cell(spec: &Spec, r: &mut Reader<'_>, depth: usize) -> Result
 pub(crate) fn encode_document(
     fields: &[Field],
     open: bool,
+    children: Option<&str>,
     value: &Value,
     w: &mut Writer,
     depth: usize,
@@ -1694,11 +1878,12 @@ pub(crate) fn encode_document(
     let Value::Map(pairs) = value else {
         return Err(native_type_error("an object for a struct", value));
     };
-    let shape = document_shape(fields, open, pairs)?;
+    let shape = document_shape(fields, open, children, pairs)?;
     let optional_count = shape.optional_count;
     let present_bits = shape.present_bits;
     let has_optional_present = shape.has_optional_present;
     let has_variable = shape.has_variable;
+    let children_present = shape.children_present;
     let flexible = shape.flexible;
     // Fixed required section first.
     for f in fields {
@@ -1717,7 +1902,8 @@ pub(crate) fn encode_document(
     let open_present = shape.open_present;
     let flags = u8::from(has_optional_present)
         | (u8::from(has_variable) << 1)
-        | (u8::from(open_present) << 2);
+        | (u8::from(open_present) << 2)
+        | (u8::from(children_present) << 3);
     w.put_u8(flags);
     if has_optional_present {
         super::write_bits(w, present_bits, optional_count);
@@ -1743,7 +1929,7 @@ pub(crate) fn encode_document(
     if open_present {
         let open_refs: Vec<(&str, &Value)> = pairs
             .iter()
-            .filter(|(k, _)| !fields.iter().any(|f| f.name == *k))
+            .filter(|(k, _)| children != Some(k.as_str()) && !fields.iter().any(|f| f.name == *k))
             .map(|(k, v)| (k.as_str(), v))
             .collect();
         encode_variant_map_pairs(&open_refs, w, depth + 1, vocab)?;
@@ -1768,12 +1954,24 @@ pub(crate) fn encode_document(
             .ok_or_else(|| Error::Value(format!("missing field {:?}", f.name)))?;
         encode_cell(&f.ty, v, w, depth + 1, vocab)?;
     }
+    if children_present {
+        let key = children.ok_or_else(|| Error::Value("children: schema mismatch".into()))?;
+        let kids = children_items(key, pairs)?.unwrap_or(&[]);
+        let mut tmp = Writer::new();
+        for kid in kids {
+            encode_document(fields, open, children, kid, &mut tmp, depth + 1, vocab)?;
+        }
+        let bytes = tmp.as_slice();
+        w.put_usize(bytes.len());
+        w.put_raw(bytes);
+    }
     Ok(())
 }
 
 pub(crate) fn decode_document(
     fields: &[Field],
     open: bool,
+    children: Option<&str>,
     r: &mut Reader<'_>,
     depth: usize,
     vocab: Option<&Vocab>,
@@ -1783,9 +1981,11 @@ pub(crate) fn decode_document(
             "document: nesting exceeds {MAX_DEPTH}"
         )));
     }
-    let _ = (fields, open);
     let optional_count = fields.iter().filter(|f| f.optional).count();
-    let flexible = optional_count > 0 || fields.iter().any(|f| is_variable(&f.ty)) || open;
+    let flexible = optional_count > 0
+        || fields.iter().any(|f| is_variable(&f.ty))
+        || open
+        || children.is_some();
     let mut values: Vec<Option<Value>> = vec![None; fields.len()];
     // Fixed required fields decode from byte 0 in declaration order.
     for (i, f) in fields.iter().enumerate() {
@@ -1794,9 +1994,10 @@ pub(crate) fn decode_document(
         }
     }
     let mut open_pairs: Vec<(String, Value)> = Vec::new();
+    let mut children_out: Vec<Value> = Vec::new();
     if flexible {
         let flags = r.get_u8()?;
-        if flags & 0b1111_1000 != 0 {
+        if flags & 0b1111_0000 != 0 {
             return Err(Error::Value(format!(
                 "document: flags byte has reserved bits set ({flags:#04x})"
             )));
@@ -1804,9 +2005,15 @@ pub(crate) fn decode_document(
         let bit0 = flags & 0b0000_0001 != 0;
         let bit1 = flags & 0b0000_0010 != 0;
         let bit2 = flags & 0b0000_0100 != 0;
+        let bit3 = flags & 0b0000_1000 != 0;
         if bit2 && !open {
             return Err(Error::Value(
                 "document: root variant segment present but the schema has no open half".into(),
+            ));
+        }
+        if bit3 && children.is_none() {
+            return Err(Error::Value(
+                "document: flags bit 3 set but the schema has no children block".into(),
             ));
         }
         let present_bits = if bit0 {
@@ -1869,8 +2076,24 @@ pub(crate) fn decode_document(
                 "document: flags bit 1 disagrees with the present variable fields".into(),
             ));
         }
+        if bit3 {
+            let len = r.get_usize()?;
+            let payload = r.get_slice(len)?;
+            let mut cr = Reader::new(payload);
+            while cr.remaining() > 0 {
+                let child = decode_document(fields, open, children, &mut cr, depth + 1, vocab)?;
+                children_out.push(child);
+            }
+            cr.finish()?;
+            if children_out.is_empty() {
+                return Err(Error::Value(
+                    "document: flags bit 3 set but the children block is empty".into(),
+                ));
+            }
+        }
     }
-    let mut out = Vec::with_capacity(fields.len() + open_pairs.len());
+    let mut out =
+        Vec::with_capacity(fields.len() + open_pairs.len() + usize::from(!children_out.is_empty()));
     for (i, f) in fields.iter().enumerate() {
         if let Some(v) = values[i].take() {
             out.push((f.name.clone(), v));
@@ -1878,6 +2101,15 @@ pub(crate) fn decode_document(
     }
     for (k, v) in open_pairs {
         out.push((k, v));
+    }
+    if !children_out.is_empty() {
+        let key = children.ok_or_else(|| Error::Value("children: schema mismatch".into()))?;
+        if out.iter().any(|(k, _)| k == key) {
+            return Err(Error::Value(format!(
+                "document: open field collides with the children block key {key:?}"
+            )));
+        }
+        out.push((key.to_string(), Value::List(children_out)));
     }
     check_unique_pairs_with(&out, "duplicate field")?;
     Ok(Value::Map(out))
@@ -2141,11 +2373,31 @@ pub(crate) fn json_to_native_spec(spec: &Spec, v: &Value) -> Result<Value, Error
             }
             _ => return Err(Error::Value("expected an object".into())),
         },
-        Spec::Struct { fields, open } => match v {
+        Spec::Struct {
+            fields,
+            open,
+            children,
+        } => match v {
             Value::Map(pairs) => {
                 let mut out = Vec::with_capacity(pairs.len());
+                let self_spec = Spec::Struct {
+                    fields: fields.to_vec(),
+                    open: *open,
+                    children: children.clone(),
+                };
                 for (k, val) in pairs {
-                    if let Some(f) = fields.iter().find(|f| f.name == *k) {
+                    if children.as_deref() == Some(k.as_str()) {
+                        let Value::List(items) = val else {
+                            return Err(Error::Value(
+                                "expected an array for the children block".into(),
+                            ));
+                        };
+                        let mut kids = Vec::with_capacity(items.len());
+                        for item in items {
+                            kids.push(json_to_native_spec(&self_spec, item)?);
+                        }
+                        out.push((k.clone(), Value::List(kids)));
+                    } else if let Some(f) = fields.iter().find(|f| f.name == *k) {
                         out.push((k.clone(), json_to_native_spec(&f.ty, val)?));
                     } else if *open {
                         out.push((k.clone(), json_to_variant_value(val)?));
@@ -2250,11 +2502,29 @@ pub(crate) fn native_to_json_spec(spec: &Spec, v: &Value) -> Result<Value, Error
             }
             _ => return Err(native_type_error("object", v)),
         },
-        Spec::Struct { fields, open } => match v {
+        Spec::Struct {
+            fields,
+            open,
+            children,
+        } => match v {
             Value::Map(pairs) => {
                 let mut out = Vec::with_capacity(pairs.len());
+                let self_spec = Spec::Struct {
+                    fields: fields.to_vec(),
+                    open: *open,
+                    children: children.clone(),
+                };
                 for (k, val) in pairs {
-                    if let Some(f) = fields.iter().find(|f| f.name == *k) {
+                    if children.as_deref() == Some(k.as_str()) {
+                        let Value::List(items) = val else {
+                            return Err(native_type_error("an array for the children block", val));
+                        };
+                        let mut kids = Vec::with_capacity(items.len());
+                        for item in items {
+                            kids.push(native_to_json_spec(&self_spec, item)?);
+                        }
+                        out.push((k.clone(), Value::List(kids)));
+                    } else if let Some(f) = fields.iter().find(|f| f.name == *k) {
                         out.push((k.clone(), native_to_json_spec(&f.ty, val)?));
                     } else if *open {
                         out.push((k.clone(), variant_value_to_json(val)?));
@@ -2302,7 +2572,11 @@ pub fn encode_value_with_spec(
     validate_spec(spec)?;
     let mut w = Writer::new();
     match spec {
-        Spec::Struct { fields, open } => encode_document(fields, *open, value, &mut w, 1, vocab)?,
+        Spec::Struct {
+            fields,
+            open,
+            children,
+        } => encode_document(fields, *open, children.as_deref(), value, &mut w, 1, vocab)?,
         Spec::Variant => encode_variant(value, &mut w, 1, vocab)?,
         _ => encode_cell(spec, value, &mut w, 1, vocab)?,
     }
@@ -2318,7 +2592,11 @@ pub fn decode_value_with_spec(
     validate_spec(spec)?;
     let mut r = Reader::new(bytes);
     let value = match spec {
-        Spec::Struct { fields, open } => decode_document(fields, *open, &mut r, 1, vocab)?,
+        Spec::Struct {
+            fields,
+            open,
+            children,
+        } => decode_document(fields, *open, children.as_deref(), &mut r, 1, vocab)?,
         Spec::Variant => decode_variant(&mut r, 1, vocab)?,
         _ => decode_cell(spec, &mut r, 1, vocab)?,
     };
@@ -2352,9 +2630,13 @@ pub struct TypedRecords {
     pub rows: Vec<Value>,
 }
 
-fn top_fields(schema: &Spec) -> Result<(&[Field], bool), Error> {
+fn top_fields(schema: &Spec) -> Result<(&[Field], bool, Option<&str>), Error> {
     match schema {
-        Spec::Struct { fields, open } => Ok((fields.as_slice(), *open)),
+        Spec::Struct {
+            fields,
+            open,
+            children,
+        } => Ok((fields.as_slice(), *open, children.as_deref())),
         _ => Err(Error::Value(
             "typed records: the top-level schema must be a struct".into(),
         )),
@@ -2368,7 +2650,7 @@ impl TypedRecords {
         schema_writer: impl FnOnce(&mut Writer) -> Result<(), Error>,
         vocab: Option<&Vocab>,
     ) -> Result<(), Error> {
-        let (fields, open) = top_fields(&self.schema)?;
+        let (fields, open, children) = top_fields(&self.schema)?;
         schema_writer(w)?;
         w.put_u8(CONTAINER_ARRAY);
         let mut elements = Writer::new();
@@ -2377,6 +2659,7 @@ impl TypedRecords {
         let row_spec = Spec::Struct {
             fields: fields.to_vec(),
             open,
+            children: children.map(str::to_string),
         };
         for row in &self.rows {
             encode_cell(&row_spec, row, &mut elements, 1, vocab)?;
@@ -2392,7 +2675,7 @@ impl TypedRecords {
         schema: Spec,
         vocab: Option<&Vocab>,
     ) -> Result<TypedRecords, Error> {
-        let (fields, open) = top_fields(&schema)?;
+        let (fields, open, children) = top_fields(&schema)?;
         let container = r.get_u8()?;
         if container != CONTAINER_ARRAY {
             return Err(Error::Value(format!(
@@ -2405,6 +2688,7 @@ impl TypedRecords {
         let row_spec = Spec::Struct {
             fields: fields.to_vec(),
             open,
+            children: children.map(str::to_string),
         };
         let mut rows = Vec::new();
         while pr.remaining() > 0 {

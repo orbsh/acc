@@ -105,6 +105,16 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 - [x] `crates/acc-wasm` rebuilt for wire 11 and Node golden regenerated; release `v0.11.0`.
 - [x] Downstream cutover: okm v0.6.6 (+ four binding locks), fluxen v0.9.3 (+ DevTools decoder wasm), reflux v0.6.12, prism v0.6.1, effector/induction/gravity/skiff/ludifex lock follows; aura/krystallizer lock follows (gitignored).
 
+## Phase 14 — struct children block (`VERSION` 12, ADR-0020)
+
+- [x] `Spec::Struct { children: Option<String> }`, `Spec::node`, `DEFAULT_CHILDREN_KEY`; validation refuses an empty key and a field colliding with the key; empty field list allowed only with a children block.
+- [x] Schema grammar: struct flags bit 1 + boundary key `[len vint][UTF-8]` before the fields; bits 2..7 reserved; decoder validates.
+- [x] Document layout: child-capable structs always flexible; flags bit 3 = children present; trailing region `[payload_len vint][child documents...]` (each child self-delimiting, no per-child prefix); empty region with bit 3 refused; depth bounded by `MAX_DEPTH`.
+- [x] Boundaries: `Value` map entry under the key (`Value::List`), JSON text parse/emit under the same key (default `children`, custom key supported), descriptor `"children": "<key>"`, JSON Schema export refuses a children struct, `TopFields`/`TypedRecords` rows keep the block, random access offsets unchanged.
+- [x] Tests: `crates/acc/tests/children.rs`; `cargo test --offline` and `cargo clippy --offline --all-targets` green.
+- [x] Docs synced: ADR-0020 (anonymous nesting note; graph edges/adjacency need no block), wire-format, schema-descriptor, README twins, ADR index.
+- [x] `crates/acc-wasm` rebuilt for wire 12, Node golden updated; release `v0.12.0`.
+
 ## Landed outside the phases
 
 - [x] Direct Rust typed encoding: `AccTyped` derive, `TypedCell` / `TypedDocument`, optimistic one-byte `payload_len` backfill, and document-level fixed/vint profiles (ADR-0015).
