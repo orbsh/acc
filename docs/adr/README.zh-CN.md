@@ -22,6 +22,7 @@
 - [0018 — `acc::Value` 是唯一的值树；`serde_json` 不是依赖](0018-acc-value-is-the-value-tree.zh-CN.md)
 - [0019 — 闭集 `enum` schema kind 与整齐的 kind 编号](0019-enum-schema-kind.zh-CN.md)
 - [0020 — struct 的 children 块：不需要字段名的自递归节点](0020-children-block.zh-CN.md)
+- [0021 — 声明层的保序 `Map<T>`](0021-ordered-map-in-declared-layer.zh-CN.md)
 
 ## 自 okm 迁入的编码决策
 

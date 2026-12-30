@@ -5,7 +5,8 @@
 //! * **Declared values** — closed types encode their fields by the schema: a presence bitmap
 //!   for optional fields, positional values in declaration order, no field names, no type
 //!   bytes, and no frame lengths (`acc_derive::AccWire` generates `Encode` / `Decode` for Rust
-//!   types). This layer is untouched by ADR-0014.
+//!   types). This layer is untouched by ADR-0014. Declared containers include `Vec<T>` and the
+//!   insertion-ordered [`Map<T>`] (ADR-0021; count + per-entry key grammar + value cells).
 //! * **The variant layer** — the self-describing, schema-less value layer (`variant`): one head
 //!   byte `payload_len << 4 | type` (payload 0..14 inline, 15 = escape vint), then the payload;
 //!   payload lengths bound every value so a subtree is skipped from its head alone. `Records`
@@ -48,10 +49,12 @@ use std::fmt;
 
 mod access;
 mod json_schema;
+mod map;
 pub use json_text::{
     decode_json_with_spec, decode_value_json, decode_value_json_with_vocab, encode_json_with_spec,
     encode_value_json, encode_value_json_with_vocab,
 };
+pub use map::Map;
 mod json_text;
 mod schema_vocab;
 #[cfg(feature = "serde")]

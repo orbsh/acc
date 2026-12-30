@@ -117,6 +117,13 @@ Each phase ties back to an ADR; a design detail lives in its ADR, a checkbox liv
 
 - [x] Declared layer: `#[acc(children)]` on an `AccWire` struct field sets `TypeDesc.children`; `desc_to_json` adds `"children": true`; wire bytes unchanged; `crates/acc/tests/derive_roundtrip.rs` pins the flag; release `v0.12.1`.
 
+## Phase 15 — declared-layer ordered `Map<T>` (ADR-0021)
+
+- [x] `crates/acc/src/map.rs`: insertion-ordered `Map<T>` (IndexMap semantics, string keys, no new dependency), `encode_with_vocab`/`decode_with_vocab` using the per-entry map key grammar, duplicate-key refusal, optional `serde` feature support.
+- [x] `AccWire` derive: unwrap `Map<T>` in `child_desc` so nested declared types stay reachable in `vocab_json`; generic `Map<T>` fields encode via `Encode`/`Decode`.
+- [x] Tests: `crates/acc/tests/declared_map.rs` (order, replace/remove, wire bytes, vocab spelling, duplicate/unknown-id errors, `AccWire` struct roundtrip); `cargo test --offline` and clippy green.
+- [x] Docs synced: ADR-0021 twins, ADR index, README twins declaration surfaces, module docs; `acc::VERSION` stays 12.
+
 ## Landed outside the phases
 
 - [x] Direct Rust typed encoding: `AccTyped` derive, `TypedCell` / `TypedDocument`, optimistic one-byte `payload_len` backfill, and document-level fixed/vint profiles (ADR-0015).

@@ -22,6 +22,7 @@
 - [0018 — `acc::Value` is the single value tree; `serde_json` is not a dependency](0018-acc-value-is-the-value-tree.md)
 - [0019 — A closed `enum` schema kind and a tidy kind numbering](0019-enum-schema-kind.md)
 - [0020 — A struct's children block: self-recursive nodes without a field name](0020-children-block.md)
+- [0021 — Ordered `Map<T>` in the declared layer](0021-ordered-map-in-declared-layer.md)
 
 ## Moved from okm (value/encoding decisions)
 

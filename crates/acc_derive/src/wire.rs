@@ -318,7 +318,7 @@ fn child_desc(ty: &Type) -> Option<TokenStream2> {
             let last = tp.path.segments.last()?;
             let name = last.ident.to_string();
             match name.as_str() {
-                "Option" | "Vec" | "Box" => {
+                "Option" | "Vec" | "Box" | "Map" => {
                     if let PathArguments::AngleBracketed(ab) = &last.arguments {
                         for a in &ab.args {
                             if let GenericArgument::Type(inner) = a {
@@ -329,8 +329,8 @@ fn child_desc(ty: &Type) -> Option<TokenStream2> {
                     None
                 }
                 "String" | "str" | "bool" | "u8" | "u16" | "u32" | "u64" | "usize" | "i8"
-                | "i16" | "i32" | "i64" | "f32" | "f64" | "Value" | "Map" | "HashMap"
-                | "BTreeMap" | "Arc" | "Rc" | "Number" => None,
+                | "i16" | "i32" | "i64" | "f32" | "f64" | "Value" | "HashMap" | "BTreeMap"
+                | "Arc" | "Rc" | "Number" => None,
                 _ => {
                     if last.arguments.is_empty() {
                         Some(quote! { <#ty as ::acc::Schema>::desc })

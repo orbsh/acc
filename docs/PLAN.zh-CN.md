@@ -113,6 +113,13 @@
 
 - [x] 声明层：`AccWire` struct 字段上的 `#[acc(children)]` 置 `TypeDesc.children`；`desc_to_json` 增 `"children": true`；线上字节不变；`crates/acc/tests/derive_roundtrip.rs` 锁定该标志；发布 `v0.12.1`。
 
+## Phase 15 — 声明层保序 `Map<T>`（ADR-0021）
+
+- [x] `crates/acc/src/map.rs`：插入保序 `Map<T>`（IndexMap 语义、字符串键、无新依赖），`encode_with_vocab`/`decode_with_vocab` 使用逐项 map key 语法，拒绝重复 key，可选 `serde` feature 支持。
+- [x] `AccWire` derive：`child_desc` 解包 `Map<T>`，让嵌套声明类型仍出现在 `vocab_json`；泛型 `Map<T>` 字段通过 `Encode`/`Decode` 编码。
+- [x] 测试：`crates/acc/tests/declared_map.rs`（顺序、替换/删除、wire 字节、词表拼写、重复/未知 id 错误、`AccWire` struct roundtrip）；`cargo test --offline` 与 clippy 通过。
+- [x] 文档同步：ADR-0021 双语、ADR 索引、README 双语声明面、模块文档；`acc::VERSION` 保持 12。
+
 ## 阶段之外已落地
 
 - [x] Rust 直接 typed 编码：`AccTyped` 派生、`TypedCell` / `TypedDocument`、一字节乐观 `payload_len` 回填、文档级定宽/vint profile（ADR-0015）。
